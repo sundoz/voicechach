@@ -1,8 +1,10 @@
+import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 // Порт 5173 совпадает с cors_origins в config/default.toml.
 // Прокси нужен, чтобы браузер ходил на тот же origin, что и страница.
 export default defineConfig({
+  plugins: [react()],
   server: {
     host: "0.0.0.0",
     port: 5173,
