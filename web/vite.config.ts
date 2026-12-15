@@ -1,0 +1,15 @@
+import { defineConfig } from "vite";
+
+// Порт 5173 совпадает с cors_origins в config/default.toml.
+// Прокси нужен, чтобы браузер ходил на тот же origin, что и страница.
+export default defineConfig({
+  server: {
+    host: "0.0.0.0",
+    port: 5173,
+    proxy: {
+      "/auth": "http://127.0.0.1:8080",
+      "/users": "http://127.0.0.1:8080",
+      "/health": "http://127.0.0.1:8080",
+    },
+  },
+});

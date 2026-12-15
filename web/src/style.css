@@ -1,0 +1,233 @@
+:root {
+  color-scheme: dark;
+  --ink: #14170f;
+  --panel: #1d2216;
+  --line: #343b28;
+  --text: #f4f1e4;
+  --muted: #b4ae9b;
+  --accent: #e4b15a;
+  --accent-ink: #2a210f;
+  --ok: #9dcc7a;
+  --bad: #e07a62;
+  --font: "Iowan Old Style", Palatino, "Palatino Linotype", "Times New Roman", serif;
+  --sans: "Avenir Next", "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at top left, rgba(228, 177, 90, 0.16), transparent 32rem),
+    var(--ink);
+  color: var(--text);
+  font-family: var(--sans);
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: 18rem 1fr;
+  min-height: 100vh;
+}
+
+.rail {
+  padding: 2rem 1.5rem;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.mark {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 2rem;
+  letter-spacing: -0.03em;
+}
+
+.mark span {
+  color: var(--accent);
+}
+
+.health {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.health strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dot {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: var(--bad);
+  transform: translateY(-0.05rem);
+}
+
+.dot.ok {
+  background: var(--ok);
+}
+
+.next {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.next li {
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.next .now {
+  color: var(--text);
+}
+
+.stage {
+  padding: 2.5rem 3rem;
+  max-width: 40rem;
+}
+
+h1 {
+  margin: 0 0 0.4rem;
+  font-family: var(--font);
+  font-size: 2.4rem;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.lede {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.tabs button,
+.ghost {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 0.4rem 0.9rem;
+}
+
+.tabs button[aria-selected="true"] {
+  background: var(--text);
+  color: var(--ink);
+  border-color: var(--text);
+}
+
+form {
+  display: grid;
+  gap: 0.8rem;
+}
+
+label {
+  display: grid;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+input {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 0.6rem;
+  padding: 0.7rem 0.8rem;
+}
+
+input:focus {
+  outline: 2px solid var(--accent);
+  border-color: transparent;
+}
+
+.submit {
+  margin-top: 0.4rem;
+  border: 0;
+  border-radius: 0.7rem;
+  padding: 0.75rem 1rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.submit:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.error {
+  margin: 0;
+  white-space: pre-line;
+  color: var(--bad);
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  padding: 1.2rem 1.3rem;
+}
+
+.card dl {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  gap: 0.45rem 1rem;
+  margin: 0 0 1rem;
+}
+
+.card dt {
+  color: var(--muted);
+}
+
+.card dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  gap: 0.6rem;
+}
+
+@media (max-width: 800px) {
+  .shell {
+    grid-template-columns: 1fr;
+  }
+
+  .rail {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .stage {
+    padding: 1.5rem;
+  }
+}

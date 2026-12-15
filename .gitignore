@@ -25,3 +25,7 @@ rustc-ice-*.txt
 
 # Local env
 .env
+
+# Web client
+web/node_modules
+web/dist

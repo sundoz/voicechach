@@ -1,4 +1,4 @@
-.PHONY: deps down run test lint fmt check docker migrate migration prepare
+.PHONY: deps down run web test lint fmt check docker migrate migration prepare
 
 deps:            ## Поднять Postgres и Redis
 	docker compose up -d postgres redis
@@ -8,6 +8,9 @@ down:            ## Остановить окружение
 
 run:             ## Запустить сервер локально
 	cargo run --bin server
+
+web:             ## Клиент на http://localhost:5173
+	npm --prefix web run dev
 
 test:            ## Тесты (DATABASE_URL включает тесты с БД)
 	cargo test --all

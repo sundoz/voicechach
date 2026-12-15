@@ -1,6 +1,6 @@
 # voicechach
 
-Бэкенд голосового и текстового чата на Rust (axum, tokio, sqlx, Postgres, Redis, WebRTC).
+Голосовой и текстовый чат: сервер на Rust (axum, tokio, sqlx, Postgres, Redis) и веб-клиент.
 
 - План по этапам: [docs/ROADMAP.md](docs/ROADMAP.md)
 
@@ -10,6 +10,7 @@
 cp .env.example .env
 make deps     # Postgres и Redis в docker compose
 make run      # http://localhost:8080/health/ready
+make web      # клиент, http://localhost:5173
 make check    # fmt + clippy + тесты
 ```
 
@@ -42,6 +43,7 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 ## Структура
 
 ```
+web/                  клиент (Vite): вход, сессия, профиль
 crates/server/        HTTP/WS API
   config/             default.toml, production.toml
   src/
