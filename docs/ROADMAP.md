@@ -1,0 +1,138 @@
+# Roadmap: voicechach
+
+Бэкенд голосового и текстового чата на Rust. Каждый этап — законченный, рабочий
+и задеплоенный кусок. Каждый этап учит конкретным вещам в Rust и в бэкенде.
+
+## Целевая архитектура
+
+```
+             ┌──────────── клиент (web / mobile) ────────────┐
+             │  REST (HTTPS)     WebSocket (WSS)    WebRTC   │
+             └──────┬───────────────┬──────────────────┬─────┘
+                    │               │                  │ UDP (SRTP)
+              ┌─────▼───────────────▼─────┐      ┌─────▼──────┐
+              │   api-сервер (axum)       │◄────►│ voice SFU  │
+              │  auth, чаты, сообщения,   │ RPC  │ (str0m)    │
+              │  WS-шлюз, сигналинг       │      └────────────┘
+              └──┬──────────┬──────────┬──┘
+                 │          │          │
+            ┌────▼───┐ ┌────▼────┐ ┌───▼──────────┐
+            │Postgres│ │  Redis  │ │ S3 (вложения)│
+            │ данные │ │pub/sub, │ │   MinIO      │
+            └────────┘ │presence,│ └──────────────┘
+                       │rate-lim │
+                       └─────────┘
+  Наблюдаемость: tracing → OpenTelemetry → Grafana (Tempo/Loki/Prometheus)
+```
+
+Стек: `tokio`, `axum`, `sqlx` (Postgres), `redis`, `jsonwebtoken` + `argon2`,
+`tracing` + OpenTelemetry, `str0m` (WebRTC), Docker, GitHub Actions.
+
+## Схема данных
+
+| Данные | Где |
+|---|---|
+| пользователи, серверы, каналы, сообщения, роли | Postgres |
+| presence, кто в голосовом канале, «печатает…» | Redis (эфемерное) |
+| файлы, аватары | S3/MinIO (в БД только метаданные) |
+
+```
+users ─┬─ sessions (refresh-токены: хэш, family_id для ротации)
+       ├─ guild_members ── guilds ── roles (permissions: bigint-маска)
+       │        └─ member_roles
+       ├─ channel_recipients ── channels (guild_id NULL = ЛС; kind: text|voice|dm)
+       └─ messages (channel_id, author_id, reply_to, edited_at, deleted_at)
+              ├─ attachments
+              ├─ reactions
+              └─ read_states (user, channel, last_read_message_id)
+```
+
+- id — UUIDv7 (сортируются по времени): быстрые вставки, курсорная пагинация
+  `WHERE channel_id = $1 AND id < $cursor ORDER BY id DESC`
+- сообщения удаляются мягко (`deleted_at`)
+- таблицы добавляются миграциями по этапам: 1 — users, sessions;
+  2 — guilds…messages; 6 — attachments, reactions, read_states
+
+## Этапы
+
+### Этап 0 — Каркас ✅
+- Cargo workspace, crate `server`
+- Конфиг из файлов + переменных окружения (`APP__...`)
+- Логирование `tracing` (pretty локально, JSON в проде)
+- Единый тип ошибок → HTTP-ответы
+- `/health/live`, `/health/ready` (проверка Postgres)
+- Graceful shutdown, request-id, таймауты, CORS
+- Пул Postgres + миграции `sqlx`
+- Dockerfile (multi-stage, cargo-chef), docker-compose (Postgres, Redis)
+- CI: fmt, clippy, тесты, сборка образа
+
+**Учим:** модули, `Result`/`?`, `thiserror`, `async`/`tokio`, axum-экстракторы, `Arc`-состояние.
+
+### Этап 1 — Пользователи и аутентификация ✅
+- Регистрация / логин, пароли через `argon2`
+- Access-JWT (короткий) + refresh-токены в БД с ротацией
+- Экстрактор `AuthUser`, middleware
+- Валидация входных данных (`validator`)
+- Интеграционные тесты с реальным Postgres (`sqlx::test`)
+
+**Учим:** трейты, `FromRequestParts`, работа с БД, тестирование.
+
+### Этап 2 — Текстовый чат (REST)
+- Серверы/«гильдии» → каналы (текстовые и голосовые) → сообщения
+- Участники и роли, проверка прав
+- История сообщений с курсорной пагинацией
+- Редактирование / удаление, OpenAPI-документация (`utoipa`)
+
+**Учим:** моделирование домена, транзакции, слои (handler → service → repo).
+
+### Этап 3 — Realtime через WebSocket
+- WS-шлюз: аутентификация, heartbeat, подписки на каналы
+- Протокол событий (`MESSAGE_CREATE`, `TYPING`, `PRESENCE_UPDATE`...)
+- Внутренний fan-out через `tokio::sync::broadcast`
+- Presence (онлайн/оффлайн)
+
+**Учим:** каналы tokio, `select!`, конкурентность, backpressure.
+
+### Этап 4 — Горизонтальное масштабирование
+- Redis pub/sub между инстансами, presence в Redis
+- Rate limiting (token bucket в Redis)
+- Нагрузочное тестирование (k6)
+
+**Учим:** распределённые системы, идемпотентность.
+
+### Этап 5 — Голос
+- Сигналинг WebRTC через WS (offer/answer/ICE)
+- Отдельный сервис `voice` — SFU на `str0m` (пересылка Opus-пакетов)
+- Мут/деафен, индикатор речи, TURN (coturn)
+- Альтернатива для сравнения: LiveKit как внешний SFU
+
+**Учим:** UDP, WebRTC, работа с бинарными протоколами, sans-IO.
+
+### Этап 6 — Вложения и прочее
+- Загрузка файлов через presigned URL в S3/MinIO
+- Реакции, упоминания, непрочитанные, поиск
+
+### Этап 7 — Наблюдаемость
+- OpenTelemetry трейсы, Prometheus-метрики (`/metrics`)
+- Grafana-дашборды, алерты
+
+### Этап 8 — Деплой
+- Образы в GHCR, staging + prod
+- Вариант A: VPS + docker compose + Caddy (TLS)
+- Вариант B: Kubernetes (Helm), managed Postgres
+- Миграции при деплое, секреты, бэкапы, CD из GitHub Actions
+
+## Клиент
+
+Веб-клиент живёт в `web/` и подключается к тому API, который уже есть. Отдельный клиентский roadmap не нужен: экран появляется вместе с этапом бэкенда, а не раньше.
+
+| Этап сервера | Что появляется в клиенте |
+|---|---|
+| 1, сейчас | Вход, регистрация, refresh-сессия, `/users/@me`. Каналов ещё нет, и клиент это показывает прямо. |
+| 2 | Список гильдий и каналов, история сообщений, отправка и правка. Контракт сначала фиксируется в OpenAPI. |
+| 3 | Одно WebSocket-соединение поверх уже открытого текстового канала: новые сообщения, «печатает…», presence. |
+| 4 | Клиент почти не меняется: переподключение и повторная подписка, если соединение оборвалось. |
+| 5 | Голосовой канал: сигналинг по тому же сокету, WebRTC к SFU, мут и индикатор речи. |
+| 6 | Вложения, реакции, непрочитанные. |
+
+Голос и ленту событий не делать, пока нет текстового канала: клиенту не к чему их привязать. CORS уже разрешает `http://localhost:5173`, Vite проксирует `/auth`, `/users` и `/health` на порт 8080.

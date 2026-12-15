@@ -1,0 +1,235 @@
+export type User = {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string | null;
+  created_at: string;
+};
+
+export type Tokens = {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+};
+
+type AuthResponse = { user: User } & Tokens;
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const REFRESH_KEY = "voicechach.refresh";
+
+let accessToken: string | null = null;
+let refreshToken: string | null = sessionStorage.getItem(REFRESH_KEY);
+let refreshFlight: Promise<Tokens> | null = null;
+
+export function hasRefreshToken(): boolean {
+  return Boolean(refreshToken);
+}
+
+function remember(tokens: Tokens): void {
+  accessToken = tokens.access_token;
+  refreshToken = tokens.refresh_token;
+  sessionStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+}
+
+export function clearSession(): void {
+  accessToken = null;
+  refreshToken = null;
+  sessionStorage.removeItem(REFRESH_KEY);
+}
+
+type RequestOptions = {
+  method?: string;
+  body?: unknown;
+  auth?: boolean;
+};
+
+async function parseError(response: Response): Promise<ApiError> {
+  let code = "http";
+  let message = response.statusText || "request failed";
+  let details: unknown;
+  try {
+    const payload = (await response.json()) as {
+      error?: { code?: string; message?: string; details?: unknown };
+    };
+    if (payload.error?.code) code = payload.error.code;
+    if (payload.error?.message) message = payload.error.message;
+    details = payload.error?.details;
+  } catch {
+    // Тело пустое или не JSON.
+  }
+  return new ApiError(response.status, code, message, details);
+}
+
+async function raw(path: string, options: RequestOptions, token: string | null): Promise<Response> {
+  const headers = new Headers();
+  if (options.body !== undefined) headers.set("content-type", "application/json");
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  return fetch(path, {
+    method: options.method ?? (options.body === undefined ? "GET" : "POST"),
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+}
+
+async function refresh(): Promise<Tokens> {
+  if (!refreshToken) throw new ApiError(401, "unauthorized", "unauthorized");
+  if (!refreshFlight) {
+    const token = refreshToken;
+    refreshFlight = raw("/auth/refresh", { body: { refresh_token: token } }, null)
+      .then(async (response) => {
+        if (!response.ok) {
+          clearSession();
+          throw await parseError(response);
+        }
+        const tokens = (await response.json()) as Tokens;
+        remember(tokens);
+        return tokens;
+      })
+      .finally(() => {
+        refreshFlight = null;
+      });
+  }
+  return refreshFlight;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const useAuth = options.auth !== false && path !== "/auth/refresh";
+  let response = await raw(path, options, useAuth ? accessToken : null);
+  if (response.status === 401 && useAuth && refreshToken) {
+    await refresh();
+    response = await raw(path, options, accessToken);
+  }
+  if (response.status === 204) return undefined as T;
+  if (!response.ok) throw await parseError(response);
+  if (response.headers.get("content-type")?.includes("application/json")) {
+    return (await response.json()) as T;
+  }
+  return undefined as T;
+}
+
+function keep(result: AuthResponse): User {
+  remember(result);
+  return result.user;
+}
+
+export async function register(input: {
+  username: string;
+  email: string;
+  password: string;
+}): Promise<User> {
+  return keep(await request<AuthResponse>("/auth/register", { body: input, auth: false }));
+}
+
+export async function login(loginName: string, password: string): Promise<User> {
+  return keep(
+    await request<AuthResponse>("/auth/login", {
+      body: { login: loginName, password },
+      auth: false,
+    }),
+  );
+}
+
+export async function logout(): Promise<void> {
+  const token = refreshToken;
+  clearSession();
+  if (!token) return;
+  try {
+    await request<void>("/auth/logout", { body: { refresh_token: token }, auth: false });
+  } catch {
+    // Локальная сессия уже сброшена. Повторный logout с мёртвым токеном не меняет исход.
+  }
+}
+
+export async function me(): Promise<User> {
+  return request<User>("/users/@me");
+}
+
+export async function restore(): Promise<User | null> {
+  if (!refreshToken) return null;
+  try {
+    await refresh();
+    return await me();
+  } catch {
+    clearSession();
+    return null;
+  }
+}
+
+export type Health = { status: string; version?: string };
+
+export async function health(): Promise<{ live: boolean; ready: boolean }> {
+  const probe = async (path: string): Promise<boolean> => {
+    try {
+      const response = await fetch(path);
+      return response.ok;
+    } catch {
+      return false;
+    }
+  };
+  const [live, ready] = await Promise.all([probe("/health/live"), probe("/health/ready")]);
+  return { live, ready };
+}
+
+export function explain(error: unknown): string {
+  if (!(error instanceof ApiError)) {
+    return error instanceof Error ? error.message : "не удалось связаться с сервером";
+  }
+  const known: Record<string, string> = {
+    "username is already taken": "это имя уже занято",
+    "email is already registered": "эта почта уже зарегистрирована",
+    unauthorized: "неверный логин или пароль",
+    "validation failed": "проверьте поля формы",
+  };
+  const headline = known[error.message] ?? error.message;
+  if (!error.details || typeof error.details !== "object") return headline;
+  const lines = Object.entries(error.details as Record<string, unknown>).map(([field, problems]) => {
+    const code = Array.isArray(problems)
+      ? problems
+          .map((item) =>
+            item && typeof item === "object" && "code" in item && typeof item.code === "string"
+              ? item.code
+              : "",
+          )
+          .find(Boolean)
+      : "";
+    return `${fieldLabel(field)}: ${ruleLabel(field, code ?? "")}`;
+  });
+  return [headline, ...lines].join("\n");
+}
+
+function fieldLabel(field: string): string {
+  switch (field) {
+    case "username":
+      return "имя";
+    case "email":
+      return "почта";
+    case "password":
+      return "пароль";
+    case "login":
+      return "логин";
+    default:
+      return field;
+  }
+}
+
+function ruleLabel(field: string, code: string): string {
+  if (field === "email") return "нужен адрес почты";
+  if (field === "username" && code === "username_chars") return "только латиница, цифры, _ и .";
+  if (field === "username") return "от 3 до 32 символов";
+  if (field === "password") return "от 8 до 128 символов";
+  return code || "некорректное значение";
+}
