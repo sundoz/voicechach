@@ -16,6 +16,7 @@ pub struct AppState {
     /// События и presence. Несколько процессов делят один Redis.
     pub gateway: Hub,
     pub voice: Option<Arc<crate::config::VoiceSettings>>,
+    pub sfu_socket: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -58,6 +59,7 @@ impl AppState {
         Ok(Self {
             db,
             voice: settings.voice.clone().map(Arc::new),
+            sfu_socket: settings.sfu_socket.clone(),
             jwt: Arc::new(Jwt::new(
                 &auth.jwt_secret,
                 chrono::Duration::seconds(auth.access_token_ttl_secs),

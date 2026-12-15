@@ -274,7 +274,7 @@ pub async fn may_type(db: &PgPool, user_id: Uuid, channel_id: Uuid) -> AppResult
     require(&access, SEND_MESSAGES)
 }
 
-pub(super) async fn readable_channel(
+pub(crate) async fn readable_channel(
     db: &PgPool,
     user_id: Uuid,
     channel_id: Uuid,

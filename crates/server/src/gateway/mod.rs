@@ -3,6 +3,7 @@
 
 mod hub;
 mod session;
+mod voice;
 
 use axum::{
     extract::{State, ws::WebSocketUpgrade},
@@ -48,7 +49,7 @@ pub enum PresenceStatus {
 }
 
 pub async fn connect(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    // Кадры протокола короткие. Сообщения создаются через REST, не через сокет.
-    ws.max_message_size(8 * 1024)
+    // SDP вместе с ICE-кандидатами может занимать больше 8 КиБ.
+    ws.max_message_size(32 * 1024)
         .on_upgrade(move |socket| session::run(socket, state))
 }

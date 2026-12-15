@@ -14,6 +14,7 @@ pub struct Settings {
     pub auth: AuthSettings,
     #[serde(default)]
     pub voice: Option<VoiceSettings>,
+    pub sfu_socket: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

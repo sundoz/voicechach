@@ -1,3 +1,4 @@
+import { SfuRoom } from "./SfuRoom";
 import { VoiceRoom } from "./VoiceRoom";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
@@ -491,7 +492,9 @@ export function ChatScreen({
           {!channel ? (
             <p className="hint">Выберите канал.</p>
           ) : channel.kind === "voice" ? (
-            <VoiceRoom key={channel.id} channelId={channel.id} />
+            import.meta.env.VITE_VOICE_BACKEND === "str0m" ? (
+              <SfuRoom key={channel.id} channelId={channel.id} gateway={gatewayRef} />
+            ) : <VoiceRoom key={channel.id} channelId={channel.id} />
           ) : channel.kind === "text" && messages.length === 0 ? (
             <p className="hint">В канале пока пусто. Напишите первое сообщение.</p>
           ) : (
