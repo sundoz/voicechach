@@ -1,0 +1,481 @@
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+
+import {
+  createChannel,
+  createGuild,
+  deleteMessage,
+  editMessage,
+  explain,
+  joinGuild,
+  listChannels,
+  listGuilds,
+  listMessages,
+  logout,
+  sendMessage,
+  type Channel,
+  type ChatMessage,
+  type Guild,
+  type User,
+} from "./api";
+import { Health } from "./Health";
+
+type ScrollMode = "bottom" | "preserve" | "none";
+
+export function ChatScreen({
+  user,
+  apiReady,
+  onLogout,
+}: {
+  user: User;
+  apiReady: boolean;
+  onLogout: () => void;
+}) {
+  const [guilds, setGuilds] = useState<Guild[]>([]);
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [guildId, setGuildId] = useState<string | null>(null);
+  const [channelId, setChannelId] = useState<string | null>(null);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [guildName, setGuildName] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  const [channelName, setChannelName] = useState("");
+  const [channelKind, setChannelKind] = useState("text");
+  const [draft, setDraft] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+
+  const busyRef = useRef(false);
+  const ticket = useRef(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollMode = useRef<ScrollMode>("bottom");
+  const preserveHeight = useRef(0);
+
+  const guild = guilds.find((item) => item.id === guildId) ?? null;
+  const channel = channels.find((item) => item.id === channelId) ?? null;
+
+  async function run(action: () => Promise<void>): Promise<void> {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (cause) {
+      setError(explain(cause));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function showChannel(id: string, kind: string, still: () => boolean): Promise<void> {
+    if (kind !== "text") {
+      if (!still()) return;
+      setChannelId(id);
+      setEditingId(null);
+      setMessages([]);
+      setNextBefore(null);
+      return;
+    }
+    const page = await listMessages(id);
+    if (!still()) return;
+    setChannelId(id);
+    setEditingId(null);
+    scrollMode.current = "bottom";
+    setMessages(page.messages.slice().reverse());
+    setNextBefore(page.next_before);
+  }
+
+  async function showGuild(id: string, still: () => boolean): Promise<void> {
+    const nextChannels = await listChannels(id);
+    if (!still()) return;
+    setGuildId(id);
+    setChannels(nextChannels);
+    const next = nextChannels.find((item) => item.kind === "text") ?? nextChannels[0];
+    if (!next) {
+      setChannelId(null);
+      setMessages([]);
+      setNextBefore(null);
+      return;
+    }
+    await showChannel(next.id, next.kind, still);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    const mine = ++ticket.current;
+    const still = () => !cancelled && ticket.current === mine;
+    void (async () => {
+      try {
+        const list = await listGuilds();
+        if (!still()) return;
+        setGuilds(list);
+        if (list[0]) await showGuild(list[0].id, still);
+      } catch (cause) {
+        if (still()) setError(explain(cause));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const node = listRef.current;
+    if (!node) return;
+    if (scrollMode.current === "bottom") node.scrollTop = node.scrollHeight;
+    if (scrollMode.current === "preserve") node.scrollTop += node.scrollHeight - preserveHeight.current;
+    scrollMode.current = "none";
+  }, [messages, channelId]);
+
+  async function submitGuild(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const name = guildName;
+    await run(async () => {
+      const created = await createGuild(name);
+      setGuildName("");
+      const list = await listGuilds();
+      setGuilds(list);
+      await showGuild(created.id, () => true);
+    });
+  }
+
+  async function submitJoin(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const code = inviteCode;
+    await run(async () => {
+      const joined = await joinGuild(code);
+      setInviteCode("");
+      const list = await listGuilds();
+      setGuilds(list);
+      await showGuild(joined.id, () => true);
+    });
+  }
+
+  async function submitChannel(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!guildId) return;
+    const name = channelName;
+    const kind = channelKind;
+    const target = guildId;
+    await run(async () => {
+      const created = await createChannel(target, name, kind);
+      setChannelName("");
+      setChannelKind("text");
+      const next = await listChannels(target);
+      setChannels(next);
+      await showChannel(created.id, created.kind, () => true);
+    });
+  }
+
+  async function submitMessage(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!channelId) return;
+    const content = draft;
+    const target = channelId;
+    await run(async () => {
+      const created = await sendMessage(target, content);
+      scrollMode.current = "bottom";
+      setMessages((current) =>
+        current.some((item) => item.id === created.id) ? current : [...current, created],
+      );
+      setDraft("");
+    });
+  }
+
+  async function saveEdit(messageId: string): Promise<void> {
+    if (!channelId) return;
+    const content = editDraft;
+    const target = channelId;
+    await run(async () => {
+      const updated = await editMessage(target, messageId, content);
+      setMessages((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setEditingId(null);
+    });
+  }
+
+  async function removeMessage(messageId: string): Promise<void> {
+    if (!channelId) return;
+    const target = channelId;
+    await run(async () => {
+      await deleteMessage(target, messageId);
+      setMessages((current) => current.filter((item) => item.id !== messageId));
+    });
+  }
+
+  async function loadOlder(): Promise<void> {
+    if (!channel || !nextBefore) return;
+    const cursor = nextBefore;
+    const target = channel.id;
+    await run(async () => {
+      preserveHeight.current = listRef.current?.scrollHeight ?? 0;
+      scrollMode.current = "preserve";
+      const page = await listMessages(target, cursor);
+      setMessages((current) => [...page.messages.slice().reverse(), ...current]);
+      setNextBefore(page.next_before);
+    });
+  }
+
+  return (
+    <div className="chat-shell">
+      <aside className="col">
+        <div className="col-head">
+          <p className="mark">
+            voice<span>chach</span>
+          </p>
+          <Health apiReady={apiReady} />
+        </div>
+        <div className="col-scroll">
+          {guilds.length === 0 ? (
+            <p className="hint">Пока нет серверов. Создайте свой или войдите по коду.</p>
+          ) : (
+            guilds.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="nav"
+                aria-current={item.id === guildId ? "true" : undefined}
+                onClick={() => {
+                  if (busyRef.current) return;
+                  const mine = ++ticket.current;
+                  void run(() => showGuild(item.id, () => ticket.current === mine));
+                }}
+              >
+                {item.name}
+              </button>
+            ))
+          )}
+        </div>
+        <div className="col-foot">
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              void submitGuild(event);
+            }}
+          >
+            <input
+              maxLength={80}
+              placeholder="новый сервер"
+              aria-label="название сервера"
+              autoComplete="off"
+              required
+              value={guildName}
+              onChange={(event) => setGuildName(event.target.value)}
+            />
+            <button className="submit" type="submit" disabled={busy}>
+              создать сервер
+            </button>
+          </form>
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              void submitJoin(event);
+            }}
+          >
+            <input
+              maxLength={32}
+              placeholder="код приглашения"
+              aria-label="код приглашения"
+              autoComplete="off"
+              required
+              value={inviteCode}
+              onChange={(event) => setInviteCode(event.target.value)}
+            />
+            <button className="ghost" type="submit" disabled={busy}>
+              войти по коду
+            </button>
+          </form>
+          <div className="me-row">
+            <p className="me">{user.username}</p>
+            <button
+              className="ghost"
+              type="button"
+              onClick={() => {
+                void run(async () => {
+                  await logout();
+                  onLogout();
+                });
+              }}
+            >
+              выйти
+            </button>
+          </div>
+        </div>
+      </aside>
+      <aside className="col">
+        <div className="col-head">
+          <h1>{guild?.name ?? "Сервер"}</h1>
+          <p className="invite">{guild ? `код ${guild.invite_code}` : ""}</p>
+        </div>
+        <div className="col-scroll">
+          {!guild ? (
+            <p className="hint">Сначала выберите сервер.</p>
+          ) : channels.length === 0 ? (
+            <p className="hint">В сервере ещё нет каналов.</p>
+          ) : (
+            channels.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="nav"
+                aria-current={item.id === channelId ? "true" : undefined}
+                onClick={() => {
+                  if (busyRef.current) return;
+                  const mine = ++ticket.current;
+                  void run(() => showChannel(item.id, item.kind, () => ticket.current === mine));
+                }}
+              >
+                {item.name}
+                {item.kind === "voice" ? <span className="kind">голос</span> : null}
+              </button>
+            ))
+          )}
+        </div>
+        {guild ? (
+          <form
+            className="stack foot-form"
+            onSubmit={(event) => {
+              void submitChannel(event);
+            }}
+          >
+            <input
+              maxLength={80}
+              placeholder="новый канал"
+              aria-label="название канала"
+              autoComplete="off"
+              required
+              value={channelName}
+              onChange={(event) => setChannelName(event.target.value)}
+            />
+            <select
+              aria-label="тип канала"
+              value={channelKind}
+              onChange={(event) => setChannelKind(event.target.value)}
+            >
+              <option value="text">текст</option>
+              <option value="voice">голос</option>
+            </select>
+            <button className="submit" type="submit" disabled={busy}>
+              добавить
+            </button>
+          </form>
+        ) : null}
+      </aside>
+      <section className="col thread">
+        <div className="thread-head">
+          <h1>
+            {channel ? (channel.kind === "voice" ? `${channel.name} · голос` : channel.name) : "Канал"}
+          </h1>
+        </div>
+        {nextBefore ? (
+          <button
+            className="older"
+            type="button"
+            onClick={() => {
+              void loadOlder();
+            }}
+          >
+            раньше
+          </button>
+        ) : null}
+        <div id="messages" className="col-scroll" ref={listRef}>
+          {!channel ? (
+            <p className="hint">Выберите канал.</p>
+          ) : channel.kind === "text" && messages.length === 0 ? (
+            <p className="hint">В канале пока пусто. Напишите первое сообщение.</p>
+          ) : (
+            messages.map((message) => (
+              <article key={message.id} className="msg">
+                <div className="msg-meta">
+                  <strong>{message.author_username}</strong>
+                  <time dateTime={message.created_at}>{formatTime(message.created_at)}</time>
+                  {message.edited_at ? <span>изменено</span> : null}
+                </div>
+                {editingId === message.id ? (
+                  <form
+                    className="stack"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void saveEdit(message.id);
+                    }}
+                  >
+                    <input
+                      maxLength={2000}
+                      aria-label="новый текст"
+                      value={editDraft}
+                      onChange={(event) => setEditDraft(event.target.value)}
+                    />
+                    <div className="msg-actions">
+                      <button type="submit">сохранить</button>
+                      <button type="button" onClick={() => setEditingId(null)}>
+                        отмена
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <p className="msg-body">{message.content}</p>
+                )}
+                {message.author_id === user.id && editingId !== message.id ? (
+                  <div className="msg-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(message.id);
+                        setEditDraft(message.content);
+                      }}
+                    >
+                      править
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void removeMessage(message.id);
+                      }}
+                    >
+                      удалить
+                    </button>
+                  </div>
+                ) : null}
+              </article>
+            ))
+          )}
+        </div>
+        <p className="error">{error}</p>
+        {channel?.kind === "voice" ? (
+          <p className="voice-note">
+            Голосовые каналы пока только в списке: говорить в них можно будет на этапе голоса.
+          </p>
+        ) : null}
+        {channel?.kind === "text" ? (
+          <form
+            className="composer"
+            onSubmit={(event) => {
+              void submitMessage(event);
+            }}
+          >
+            <input
+              maxLength={2000}
+              placeholder="сообщение"
+              aria-label="сообщение"
+              autoComplete="off"
+              required
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <button className="submit" type="submit" disabled={busy}>
+              отправить
+            </button>
+          </form>
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("ru-RU");
+}

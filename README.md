@@ -54,7 +54,7 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 ## Структура
 
 ```
-web/                  клиент (Vite): вход, серверы, каналы, сообщения
+web/                  клиент (React, Vite): вход, серверы, каналы, сообщения
 crates/server/        HTTP API
   config/             default.toml, production.toml
   src/
