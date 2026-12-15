@@ -10,6 +10,9 @@ export default defineConfig({
       "/auth": "http://127.0.0.1:8080",
       "/users": "http://127.0.0.1:8080",
       "/health": "http://127.0.0.1:8080",
+      "/guilds": "http://127.0.0.1:8080",
+      "/channels": "http://127.0.0.1:8080",
+      "/openapi.json": "http://127.0.0.1:8080",
     },
   },
 });

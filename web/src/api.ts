@@ -169,6 +169,83 @@ export async function restore(): Promise<User | null> {
   }
 }
 
+export type Guild = {
+  id: string;
+  name: string;
+  owner_id: string;
+  invite_code: string;
+  created_at: string;
+};
+
+export type Channel = {
+  id: string;
+  guild_id: string | null;
+  kind: string;
+  name: string;
+  position: number;
+};
+
+export type ChatMessage = {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  author_username: string;
+  content: string;
+  reply_to: string | null;
+  created_at: string;
+  edited_at: string | null;
+};
+
+export type MessagePage = {
+  messages: ChatMessage[];
+  next_before: string | null;
+};
+
+export function listGuilds(): Promise<Guild[]> {
+  return request<Guild[]>("/guilds");
+}
+
+export function createGuild(name: string): Promise<Guild> {
+  return request<Guild>("/guilds", { body: { name } });
+}
+
+export function joinGuild(inviteCode: string): Promise<Guild> {
+  return request<Guild>("/guilds/join", { body: { invite_code: inviteCode } });
+}
+
+export function listChannels(guildId: string): Promise<Channel[]> {
+  return request<Channel[]>(`/guilds/${guildId}/channels`);
+}
+
+export function createChannel(guildId: string, name: string, kind: string): Promise<Channel> {
+  return request<Channel>(`/guilds/${guildId}/channels`, { body: { name, kind } });
+}
+
+export function listMessages(channelId: string, before?: string): Promise<MessagePage> {
+  const query = new URLSearchParams({ limit: "50" });
+  if (before) query.set("before", before);
+  return request<MessagePage>(`/channels/${channelId}/messages?${query}`);
+}
+
+export function sendMessage(channelId: string, content: string): Promise<ChatMessage> {
+  return request<ChatMessage>(`/channels/${channelId}/messages`, { body: { content } });
+}
+
+export function editMessage(
+  channelId: string,
+  messageId: string,
+  content: string,
+): Promise<ChatMessage> {
+  return request<ChatMessage>(`/channels/${channelId}/messages/${messageId}`, {
+    method: "PATCH",
+    body: { content },
+  });
+}
+
+export function deleteMessage(channelId: string, messageId: string): Promise<void> {
+  return request<void>(`/channels/${channelId}/messages/${messageId}`, { method: "DELETE" });
+}
+
 export type Health = { status: string; version?: string };
 
 export async function health(): Promise<{ live: boolean; ready: boolean }> {
@@ -192,7 +269,18 @@ export function explain(error: unknown): string {
     "username is already taken": "это имя уже занято",
     "email is already registered": "эта почта уже зарегистрирована",
     unauthorized: "неверный логин или пароль",
+    forbidden: "недостаточно прав",
+    "not found": "не найдено",
     "validation failed": "проверьте поля формы",
+    "content must be 1..=2000 characters": "сообщение: от 1 до 2000 символов",
+    "name must be 1..=80 characters": "название: от 1 до 80 символов",
+    "kind must be text or voice": "тип канала: текст или голос",
+    "this channel does not accept messages": "в этот канал пока нельзя писать",
+    "role name is already taken": "такая роль уже есть",
+    "role name is reserved": "это имя роли занято системой",
+    "unknown permission bits": "неизвестные права",
+    "invite code is empty": "нужен код приглашения",
+    "reply_to does not exist": "нет такого сообщения для ответа",
   };
   const headline = known[error.message] ?? error.message;
   if (!error.details || typeof error.details !== "object") return headline;
@@ -221,6 +309,14 @@ function fieldLabel(field: string): string {
       return "пароль";
     case "login":
       return "логин";
+    case "name":
+      return "название";
+    case "content":
+      return "сообщение";
+    case "invite_code":
+      return "код";
+    case "kind":
+      return "тип канала";
     default:
       return field;
   }
