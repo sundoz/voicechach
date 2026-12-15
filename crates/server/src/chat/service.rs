@@ -141,6 +141,14 @@ pub async fn update_role(
     let access = require_member(db, guild_id, user_id).await?;
     require(&access, MANAGE_ROLES)?;
     let permissions = accepted_bits(&access, permissions)?;
+    let role = repo::find_role(db, guild_id, role_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    // Новая маска уже не шире прав актёра. Без этой проверки он мог бы
+    // обнулить более сильную роль и снять биты, которых у него самого нет.
+    if role_is_stronger(&access, role.permissions) {
+        return Err(AppError::Forbidden);
+    }
     repo::update_role_permissions(db, guild_id, role_id, permissions)
         .await?
         .ok_or(AppError::NotFound)
@@ -158,7 +166,7 @@ pub async fn assign_role(
     let role = repo::find_role(db, guild_id, role_id)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !access.is_owner && role.permissions & !access.permissions != 0 {
+    if role_is_stronger(&access, role.permissions) {
         return Err(AppError::Forbidden);
     }
     require_member(db, guild_id, user_id).await?;
@@ -283,6 +291,10 @@ async fn require_member(db: &PgPool, guild_id: Uuid, user_id: Uuid) -> AppResult
     repo::member_access(db, guild_id, user_id)
         .await?
         .ok_or(AppError::NotFound)
+}
+
+fn role_is_stronger(access: &Access, permissions: i64) -> bool {
+    !access.is_owner && permissions & !access.permissions != 0
 }
 
 fn require(access: &Access, bit: i64) -> AppResult<()> {

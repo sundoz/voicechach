@@ -59,7 +59,34 @@ impl AppError {
 
 impl From<validator::ValidationErrors> for AppError {
     fn from(errors: validator::ValidationErrors) -> Self {
-        Self::Validation(serde_json::to_value(errors).unwrap_or(Value::Null))
+        let mut details = serde_json::to_value(errors).unwrap_or(Value::Null);
+        redact_secret_params(&mut details);
+        Self::Validation(details)
+    }
+}
+
+/// `validator` кладёт само значение поля в `params.value`. Для пароля и
+/// refresh-токена это секрет: в 422 остаются только границы длины.
+fn redact_secret_params(details: &mut Value) {
+    let Some(fields) = details.as_object_mut() else {
+        return;
+    };
+    for (field, errors) in fields {
+        if field != "password" && field != "refresh_token" {
+            continue;
+        }
+        let Some(errors) = errors.as_array_mut() else {
+            continue;
+        };
+        for error in errors {
+            let Some(params) = error
+                .get_mut("params")
+                .and_then(|params| params.as_object_mut())
+            else {
+                continue;
+            };
+            params.remove("value");
+        }
     }
 }
 

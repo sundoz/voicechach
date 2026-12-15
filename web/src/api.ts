@@ -30,10 +30,39 @@ export class ApiError extends Error {
 }
 
 const REFRESH_KEY = "voicechach.refresh";
+const REFRESH_LOCK = "voicechach.refresh";
 
 let accessToken: string | null = null;
-let refreshToken: string | null = sessionStorage.getItem(REFRESH_KEY);
+let refreshToken: string | null = readStoredRefresh();
 let refreshFlight: Promise<Tokens> | null = null;
+let sessionLost: (() => void) | null = null;
+
+function readStoredRefresh(): string | null {
+  const shared = localStorage.getItem(REFRESH_KEY);
+  if (shared) return shared;
+  const legacy = sessionStorage.getItem(REFRESH_KEY);
+  if (!legacy) return null;
+  localStorage.setItem(REFRESH_KEY, legacy);
+  sessionStorage.removeItem(REFRESH_KEY);
+  return legacy;
+}
+
+/** Другая вкладка обновила или стёрла общий refresh-токен. */
+window.addEventListener("storage", (event) => {
+  if (event.key !== REFRESH_KEY) return;
+  refreshToken = event.newValue;
+  if (!event.newValue) {
+    accessToken = null;
+    sessionLost?.();
+  }
+});
+
+export function onSessionLost(handler: () => void): () => void {
+  sessionLost = handler;
+  return () => {
+    if (sessionLost === handler) sessionLost = null;
+  };
+}
 
 export function hasRefreshToken(): boolean {
   return Boolean(refreshToken);
@@ -42,13 +71,27 @@ export function hasRefreshToken(): boolean {
 function remember(tokens: Tokens): void {
   accessToken = tokens.access_token;
   refreshToken = tokens.refresh_token;
-  sessionStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+  localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+  sessionStorage.removeItem(REFRESH_KEY);
 }
 
 export function clearSession(): void {
   accessToken = null;
   refreshToken = null;
+  localStorage.removeItem(REFRESH_KEY);
   sessionStorage.removeItem(REFRESH_KEY);
+}
+
+function abandonSession(): void {
+  clearSession();
+  sessionLost?.();
+}
+
+/// Один refresh на все вкладки. Иначе дубль вкладки предъявляет уже
+/// повёрнутый токен, и сервер отзывает всё семейство.
+async function withRefreshLock<T>(body: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request(REFRESH_LOCK, body);
+  return body();
 }
 
 type RequestOptions = {
@@ -86,22 +129,23 @@ async function raw(path: string, options: RequestOptions, token: string | null):
 }
 
 async function refresh(): Promise<Tokens> {
-  if (!refreshToken) throw new ApiError(401, "unauthorized", "unauthorized");
   if (!refreshFlight) {
-    const token = refreshToken;
-    refreshFlight = raw("/auth/refresh", { body: { refresh_token: token } }, null)
-      .then(async (response) => {
-        if (!response.ok) {
-          clearSession();
-          throw await parseError(response);
-        }
-        const tokens = (await response.json()) as Tokens;
-        remember(tokens);
-        return tokens;
-      })
-      .finally(() => {
-        refreshFlight = null;
-      });
+    refreshFlight = withRefreshLock(async () => {
+      const token = localStorage.getItem(REFRESH_KEY);
+      if (!token) throw new ApiError(401, "unauthorized", "session expired");
+      refreshToken = token;
+      const response = await raw("/auth/refresh", { body: { refresh_token: token } }, null);
+      if (!response.ok) {
+        // Соседняя вкладка могла уже записать новый токен, пока мы ждали ответ.
+        if (localStorage.getItem(REFRESH_KEY) === token) abandonSession();
+        throw new ApiError(401, "unauthorized", "session expired");
+      }
+      const tokens = (await response.json()) as Tokens;
+      remember(tokens);
+      return tokens;
+    }).finally(() => {
+      refreshFlight = null;
+    });
   }
   return refreshFlight;
 }
@@ -164,7 +208,6 @@ export async function restore(): Promise<User | null> {
     await refresh();
     return await me();
   } catch {
-    clearSession();
     return null;
   }
 }
@@ -269,6 +312,7 @@ export function explain(error: unknown): string {
     "username is already taken": "это имя уже занято",
     "email is already registered": "эта почта уже зарегистрирована",
     unauthorized: "неверный логин или пароль",
+    "session expired": "сессия истекла",
     forbidden: "недостаточно прав",
     "not found": "не найдено",
     "validation failed": "проверьте поля формы",
