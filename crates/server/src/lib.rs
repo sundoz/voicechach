@@ -3,9 +3,11 @@
 
 pub mod app;
 pub mod auth;
+pub mod chat;
 pub mod config;
 pub mod error;
 pub mod extract;
+pub(crate) mod openapi;
 pub mod routes;
 pub mod state;
 pub mod telemetry;

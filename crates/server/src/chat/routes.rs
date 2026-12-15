@@ -1,0 +1,494 @@
+//! HTTP текстового чата. Проверка прав и SQL живут в service и repo.
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use serde::Deserialize;
+use utoipa::{OpenApi, ToSchema};
+use uuid::Uuid;
+use validator::Validate;
+
+use super::{Channel, Guild, Message, MessagePage, Role, service};
+use crate::{auth::AuthUser, error::AppResult, extract::ValidJson, state::AppState};
+
+pub(crate) fn guild_router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_guilds).post(create_guild))
+        .route("/join", post(join_guild))
+        .route("/{guild_id}", get(get_guild))
+        .route(
+            "/{guild_id}/channels",
+            get(list_channels).post(create_channel),
+        )
+        .route("/{guild_id}/roles", get(list_roles).post(create_role))
+        .route(
+            "/{guild_id}/roles/{role_id}",
+            axum::routing::patch(update_role),
+        )
+        .route("/{guild_id}/members/{user_id}/roles", post(assign_role))
+}
+
+pub(crate) fn channel_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/{channel_id}/messages",
+            get(list_messages).post(create_message),
+        )
+        .route(
+            "/{channel_id}/messages/{message_id}",
+            axum::routing::patch(update_message).delete(delete_message),
+        )
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct CreateGuild {
+    #[validate(length(min = 1, max = 80))]
+    name: String,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct JoinGuild {
+    #[validate(length(min = 1, max = 32))]
+    invite_code: String,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct CreateChannel {
+    #[validate(length(min = 1, max = 80))]
+    name: String,
+    /// `text` или `voice`. В голосовом канале сообщений пока нет.
+    #[validate(length(min = 1, max = 16))]
+    kind: String,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct CreateRole {
+    #[validate(length(min = 1, max = 80))]
+    name: String,
+    /// Битовая маска. Неизвестные биты отклоняются.
+    permissions: i64,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct UpdateRole {
+    permissions: i64,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct AssignRole {
+    role_id: Uuid,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct CreateMessage {
+    #[validate(length(min = 1, max = 2000))]
+    content: String,
+    reply_to: Option<Uuid>,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct UpdateMessage {
+    #[validate(length(min = 1, max = 2000))]
+    content: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct ListMessagesQuery {
+    /// Вернуть сообщения старше этого id.
+    before: Option<Uuid>,
+    /// Размер страницы, 1..=100. По умолчанию 50.
+    limit: Option<i64>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/guilds",
+    tag = "guilds",
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Guilds the user belongs to", body = Vec<Guild>),
+        (status = 401, description = "Missing or invalid token")
+    )
+)]
+async fn list_guilds(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Vec<Guild>>> {
+    Ok(Json(service::list_guilds(&state.db, user.id).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/guilds",
+    tag = "guilds",
+    security(("bearer" = [])),
+    request_body = CreateGuild,
+    responses(
+        (status = 201, description = "Guild created, caller is the owner", body = Guild),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 422, description = "Validation failed")
+    )
+)]
+async fn create_guild(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ValidJson(body): ValidJson<CreateGuild>,
+) -> AppResult<(StatusCode, Json<Guild>)> {
+    let guild = service::create_guild(&state.db, user.id, &body.name).await?;
+    Ok((StatusCode::CREATED, Json(guild)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/guilds/join",
+    tag = "guilds",
+    security(("bearer" = [])),
+    request_body = JoinGuild,
+    responses(
+        (status = 200, description = "Joined, or already a member", body = Guild),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 404, description = "Unknown invite code")
+    )
+)]
+async fn join_guild(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ValidJson(body): ValidJson<JoinGuild>,
+) -> AppResult<Json<Guild>> {
+    Ok(Json(
+        service::join(&state.db, user.id, &body.invite_code).await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/guilds/{guild_id}",
+    tag = "guilds",
+    params(("guild_id" = Uuid, Path, description = "Guild id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Guild", body = Guild),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 404, description = "Not a member")
+    )
+)]
+async fn get_guild(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+) -> AppResult<Json<Guild>> {
+    Ok(Json(
+        service::get_guild(&state.db, user.id, guild_id).await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/guilds/{guild_id}/channels",
+    tag = "channels",
+    params(("guild_id" = Uuid, Path, description = "Guild id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Channels ordered by position", body = Vec<Channel>),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Not a member")
+    )
+)]
+async fn list_channels(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+) -> AppResult<Json<Vec<Channel>>> {
+    Ok(Json(
+        service::list_channels(&state.db, user.id, guild_id).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/guilds/{guild_id}/channels",
+    tag = "channels",
+    params(("guild_id" = Uuid, Path, description = "Guild id")),
+    security(("bearer" = [])),
+    request_body = CreateChannel,
+    responses(
+        (status = 201, description = "Channel created", body = Channel),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing MANAGE_CHANNELS"),
+        (status = 404, description = "Not a member")
+    )
+)]
+async fn create_channel(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+    ValidJson(body): ValidJson<CreateChannel>,
+) -> AppResult<(StatusCode, Json<Channel>)> {
+    let channel =
+        service::create_channel(&state.db, user.id, guild_id, &body.name, &body.kind).await?;
+    Ok((StatusCode::CREATED, Json(channel)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/guilds/{guild_id}/roles",
+    tag = "guilds",
+    params(("guild_id" = Uuid, Path, description = "Guild id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Roles ordered by position", body = Vec<Role>),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 404, description = "Not a member")
+    )
+)]
+async fn list_roles(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+) -> AppResult<Json<Vec<Role>>> {
+    Ok(Json(
+        service::list_roles(&state.db, user.id, guild_id).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/guilds/{guild_id}/roles",
+    tag = "guilds",
+    params(("guild_id" = Uuid, Path, description = "Guild id")),
+    security(("bearer" = [])),
+    request_body = CreateRole,
+    responses(
+        (status = 201, description = "Role created", body = Role),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing MANAGE_ROLES or a bit the actor does not hold"),
+        (status = 404, description = "Not a member"),
+        (status = 409, description = "Role name is taken")
+    )
+)]
+async fn create_role(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+    ValidJson(body): ValidJson<CreateRole>,
+) -> AppResult<(StatusCode, Json<Role>)> {
+    let role =
+        service::create_role(&state.db, user.id, guild_id, &body.name, body.permissions).await?;
+    Ok((StatusCode::CREATED, Json(role)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/guilds/{guild_id}/roles/{role_id}",
+    tag = "guilds",
+    params(
+        ("guild_id" = Uuid, Path, description = "Guild id"),
+        ("role_id" = Uuid, Path, description = "Role id")
+    ),
+    security(("bearer" = [])),
+    request_body = UpdateRole,
+    responses(
+        (status = 200, description = "Role updated", body = Role),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing MANAGE_ROLES or a bit the actor does not hold"),
+        (status = 404, description = "Role not found, or not a member")
+    )
+)]
+async fn update_role(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((guild_id, role_id)): Path<(Uuid, Uuid)>,
+    ValidJson(body): ValidJson<UpdateRole>,
+) -> AppResult<Json<Role>> {
+    Ok(Json(
+        service::update_role(&state.db, user.id, guild_id, role_id, body.permissions).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/guilds/{guild_id}/members/{user_id}/roles",
+    tag = "guilds",
+    params(
+        ("guild_id" = Uuid, Path, description = "Guild id"),
+        ("user_id" = Uuid, Path, description = "Member id")
+    ),
+    security(("bearer" = [])),
+    request_body = AssignRole,
+    responses(
+        (status = 204, description = "Role assigned, or already assigned"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing MANAGE_ROLES, or the role is stronger than the actor"),
+        (status = 404, description = "Role or member not found")
+    )
+)]
+async fn assign_role(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((guild_id, user_id)): Path<(Uuid, Uuid)>,
+    ValidJson(body): ValidJson<AssignRole>,
+) -> AppResult<StatusCode> {
+    service::assign_role(&state.db, user.id, guild_id, user_id, body.role_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/channels/{channel_id}/messages",
+    tag = "messages",
+    params(
+        ("channel_id" = Uuid, Path, description = "Channel id"),
+        ("before" = Option<Uuid>, Query, description = "Return messages older than this id"),
+        ("limit" = Option<i64>, Query, description = "Page size, 1..=100, default 50")
+    ),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Newest messages first", body = MessagePage),
+        (status = 400, description = "Voice channel, or limit out of range"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Channel not found, or not a member")
+    )
+)]
+async fn list_messages(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+    Query(query): Query<ListMessagesQuery>,
+) -> AppResult<Json<MessagePage>> {
+    Ok(Json(
+        service::list_messages(&state.db, user.id, channel_id, query.before, query.limit).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/channels/{channel_id}/messages",
+    tag = "messages",
+    params(("channel_id" = Uuid, Path, description = "Channel id")),
+    security(("bearer" = [])),
+    request_body = CreateMessage,
+    responses(
+        (status = 201, description = "Message created", body = Message),
+        (status = 400, description = "Voice channel, empty content, or unknown reply_to"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing SEND_MESSAGES"),
+        (status = 404, description = "Channel not found, or not a member")
+    )
+)]
+async fn create_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+    ValidJson(body): ValidJson<CreateMessage>,
+) -> AppResult<(StatusCode, Json<Message>)> {
+    let message =
+        service::create_message(&state.db, user.id, channel_id, &body.content, body.reply_to)
+            .await?;
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/channels/{channel_id}/messages/{message_id}",
+    tag = "messages",
+    params(
+        ("channel_id" = Uuid, Path, description = "Channel id"),
+        ("message_id" = Uuid, Path, description = "Message id")
+    ),
+    security(("bearer" = [])),
+    request_body = UpdateMessage,
+    responses(
+        (status = 200, description = "Message updated", body = Message),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Only the author can edit"),
+        (status = 404, description = "Message not found")
+    )
+)]
+async fn update_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
+    ValidJson(body): ValidJson<UpdateMessage>,
+) -> AppResult<Json<Message>> {
+    Ok(Json(
+        service::update_message(&state.db, user.id, channel_id, message_id, &body.content).await?,
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/channels/{channel_id}/messages/{message_id}",
+    tag = "messages",
+    params(
+        ("channel_id" = Uuid, Path, description = "Channel id"),
+        ("message_id" = Uuid, Path, description = "Message id")
+    ),
+    security(("bearer" = [])),
+    responses(
+        (status = 204, description = "Message soft-deleted"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Not the author and missing MANAGE_MESSAGES"),
+        (status = 404, description = "Message not found")
+    )
+)]
+async fn delete_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    service::delete_message(&state.db, user.id, channel_id, message_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+struct SecurityAddon;
+
+impl utoipa::Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        if let Some(components) = openapi.components.as_mut() {
+            components.add_security_scheme(
+                "bearer",
+                utoipa::openapi::security::SecurityScheme::Http(
+                    utoipa::openapi::security::HttpBuilder::new()
+                        .scheme(utoipa::openapi::security::HttpAuthScheme::Bearer)
+                        .bearer_format("JWT")
+                        .description(Some("Access token from /auth/login or /auth/register"))
+                        .build(),
+                ),
+            );
+        }
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "voicechach",
+        version = "0.1.0",
+        description = "Text chat: guilds, channels, messages. Auth lives at /auth, health at /health."
+    ),
+    paths(
+        list_guilds,
+        create_guild,
+        join_guild,
+        get_guild,
+        list_channels,
+        create_channel,
+        list_roles,
+        create_role,
+        update_role,
+        assign_role,
+        list_messages,
+        create_message,
+        update_message,
+        delete_message
+    ),
+    tags(
+        (name = "guilds", description = "Servers, members and roles"),
+        (name = "channels", description = "Text and voice channels"),
+        (name = "messages", description = "Text messages, newest first")
+    ),
+    modifiers(&SecurityAddon)
+)]
+pub(crate) struct ApiDoc;
