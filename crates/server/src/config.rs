@@ -14,6 +14,8 @@ pub struct Settings {
     pub auth: AuthSettings,
     #[serde(default)]
     pub voice: Option<VoiceSettings>,
+    pub sfu_turn: Option<TurnSettings>,
+    pub sfu_socket: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -122,6 +124,7 @@ impl Settings {
                     .list_separator(",")
                     .with_list_parse_key("server.cors_origins")
                     .with_list_parse_key("voice.turn.urls")
+                    .with_list_parse_key("sfu_turn.urls")
                     .try_parsing(true),
             )
             .build()?
@@ -148,5 +151,11 @@ pub struct TurnSettings {
 impl std::fmt::Debug for VoiceSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("VoiceSettings([redacted])")
+    }
+}
+
+impl std::fmt::Debug for TurnSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TurnSettings([redacted])")
     }
 }

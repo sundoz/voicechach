@@ -27,11 +27,25 @@ const TYPING_EVERY: Duration = Duration::from_secs(3);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum ClientFrame {
-    Identify { token: String },
+    Identify {
+        token: String,
+    },
     Heartbeat,
-    Subscribe { channel_id: Uuid },
+    VoiceOffer {
+        id: Uuid,
+        channel_id: Uuid,
+        sdp: String,
+    },
+    VoiceLeave {
+        id: Uuid,
+    },
+    Subscribe {
+        channel_id: Uuid,
+    },
     Unsubscribe,
-    Typing { channel_id: Uuid },
+    Typing {
+        channel_id: Uuid,
+    },
 }
 
 pub async fn run(socket: WebSocket, state: AppState) {
@@ -78,6 +92,7 @@ pub async fn run(socket: WebSocket, state: AppState) {
         return;
     }
 
+    let mut call = super::voice::Call::default();
     let mut channels = HashSet::new();
     let mut typing_at: HashMap<Uuid, Instant> = HashMap::new();
     let mut idle = std::pin::pin!(tokio::time::sleep(IDLE));
@@ -88,11 +103,16 @@ pub async fn run(socket: WebSocket, state: AppState) {
                 tracing::debug!(user_id = %user.id, "websocket idle timeout");
                 break;
             }
+            event = call.next_event() => {
+                if !send_json(&mut sink, &event).await {
+                    break;
+                }
+            }
             incoming = stream.next() => {
                 let Some(frame) = incoming else { break };
                 let Ok(frame) = frame else { break };
                 idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
-                if !handle_frame(&mut sink, &state, &user, &mut channels, &mut typing_at, frame).await {
+                if !handle_frame(&mut sink, &state, &user, &mut channels, &mut typing_at, &mut call, frame).await {
                     break;
                 }
             }
@@ -157,6 +177,7 @@ async fn handle_frame<S>(
     user: &User,
     channels: &mut HashSet<Uuid>,
     typing_at: &mut HashMap<Uuid, Instant>,
+    call: &mut super::voice::Call,
     frame: Message,
 ) -> bool
 where
@@ -171,6 +192,18 @@ where
     };
     match parsed {
         ClientFrame::Identify { .. } => send_error(sink, "bad_request", "already identified").await,
+        ClientFrame::VoiceOffer {
+            id,
+            channel_id,
+            sdp,
+        } => {
+            let result = call.offer(state, user, channel_id, id, sdp).await;
+            send_json(sink, &result).await
+        }
+        ClientFrame::VoiceLeave { id } => {
+            call.leave(id);
+            true
+        }
         ClientFrame::Heartbeat => send_json(sink, &json!({ "op": "heartbeat_ack" })).await,
         ClientFrame::Subscribe { channel_id } => {
             subscribe(sink, state, user, channels, channel_id).await

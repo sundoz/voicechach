@@ -344,3 +344,77 @@ async fn next_frame(
     };
     serde_json::from_str(&text).unwrap()
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn voice_offer_checks_access_before_contacting_sfu(pool: PgPool) {
+    let mut settings = common::test_settings();
+    // The socket does not exist. Only an authorized offer should reach it.
+    settings.sfu_socket = Some(format!("/tmp/{}.sock", uuid::Uuid::new_v4()).into());
+    settings.sfu_turn = Some(server::config::TurnSettings {
+        urls: vec!["turn:localhost:3478".into()],
+        secret: uuid::Uuid::new_v4().to_string(),
+        relay_only: true,
+    });
+    let app = common::app_with(pool, settings).await;
+    let owner = token(&register(&app, "alice").await);
+    let outsider = token(&register(&app, "bob").await);
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name":"test"})),
+        &owner,
+    )
+    .await;
+    let path = format!("/guilds/{}/channels", guild.body["id"].as_str().unwrap());
+    let text = authed(&app, "GET", &path, None, &owner).await.body[0]["id"].clone();
+    let voice = authed(
+        &app,
+        "POST",
+        &path,
+        Some(json!({"kind":"voice","name":"call"})),
+        &owner,
+    )
+    .await
+    .body["id"]
+        .clone();
+    let ice = format!("/channels/{}/voice/ice", voice.as_str().unwrap());
+    assert_eq!(
+        authed(&app, "POST", &ice, None, &outsider).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let config = authed(&app, "POST", &ice, None, &owner).await;
+    assert_eq!(config.status, StatusCode::OK);
+    assert_eq!(config.body["turn"]["relay_only"], true);
+    assert_eq!(config.body["turn"]["urls"][0], "turn:localhost:3478");
+    assert!(config.body["turn"]["credential"].is_string());
+    assert!(config.body["turn"].get("secret").is_none());
+    assert!(config.body.get("token").is_none());
+    let (addr, server) = spawn(app).await;
+    for (token, channel, expected) in [
+        (&outsider, voice.clone(), "forbidden"),
+        (&owner, text, "bad_request"),
+        (&owner, voice, "unavailable"),
+    ] {
+        let mut ws = dial(addr).await;
+        push(&mut ws, json!({"op":"identify","token":token})).await;
+        assert_eq!(next_frame(&mut ws).await["op"], "ready");
+        let id = uuid::Uuid::new_v4();
+        push(
+            &mut ws,
+            json!({"op":"voice_offer","id":id,"channel_id":channel,"sdp":"test"}),
+        )
+        .await;
+        let response = loop {
+            let frame = next_frame(&mut ws).await;
+            if frame["op"] != "dispatch" {
+                break frame;
+            }
+        };
+        assert_eq!(
+            response,
+            json!({"op":"voice_error","code":expected,"id":id})
+        );
+    }
+    server.abort();
+}

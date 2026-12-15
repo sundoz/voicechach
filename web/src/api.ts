@@ -382,12 +382,25 @@ function ruleLabel(field: string, code: string): string {
   return code || "некорректное значение";
 }
 
+type TurnAccess = { urls: string[]; username: string; credential: string; relay_only: boolean };
+
+export async function sfuIce(channelId: string): Promise<RTCConfiguration> {
+  const { turn } = await request<{ turn?: TurnAccess }>(
+    `/channels/${channelId}/voice/ice`, { method: "POST" },
+  );
+  if (!turn) return {};
+  return {
+    iceTransportPolicy: turn.relay_only ? "relay" : "all",
+    iceServers: [{ urls: turn.urls, username: turn.username, credential: turn.credential }],
+  };
+}
+
 export function voiceTicket(channelId: string) {
   return request<{
     url: string;
     token: string;
     can_speak: boolean;
-    turn?: { urls: string[]; username: string; credential: string; relay_only: boolean };
+    turn?: TurnAccess;
   }>(
     `/channels/${channelId}/voice`, { method: "POST" },
   );

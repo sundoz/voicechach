@@ -35,6 +35,7 @@ pub(crate) fn guild_router() -> Router<AppState> {
 
 pub(crate) fn channel_router() -> Router<AppState> {
     Router::new()
+        .route("/{channel_id}/voice/ice", post(sfu_ice))
         .route("/{channel_id}/voice", post(join_voice))
         .route(
             "/{channel_id}/messages",
@@ -502,6 +503,7 @@ impl utoipa::Modify for SecurityAddon {
         list_messages,
         create_message,
         join_voice,
+        sfu_ice,
         update_message,
         delete_message
     ),
@@ -547,6 +549,48 @@ fn turn_access(turn: &crate::config::TurnSettings, user: Uuid, now: i64) -> Turn
         credential: STANDARD.encode(mac.finalize().into_bytes()),
         relay_only: turn.relay_only,
     }
+}
+
+#[derive(serde::Serialize, ToSchema)]
+struct IceConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<TurnAccess>,
+}
+
+#[utoipa::path(
+    post, path = "/channels/{channel_id}/voice/ice", tag = "channels",
+    params(("channel_id" = Uuid, Path, description = "Voice channel id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "ICE settings for the native SFU", body = IceConfig),
+        (status = 400, description = "Not a voice channel"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Unknown channel or not a member"),
+        (status = 503, description = "SFU disabled")
+    )
+)]
+async fn sfu_ice(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+) -> AppResult<impl axum::response::IntoResponse> {
+    use crate::error::AppError;
+    let (channel, _) = service::readable_channel(&state.db, user.id, channel_id).await?;
+    if channel.kind != "voice" {
+        return Err(AppError::BadRequest("voice channel required".into()));
+    }
+    if state.sfu_socket.is_none() {
+        return Err(AppError::Unavailable("SFU disabled".into()));
+    }
+    let turn = state
+        .sfu_turn
+        .as_ref()
+        .map(|config| turn_access(config, user.id, chrono::Utc::now().timestamp()));
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(IceConfig { turn }),
+    ))
 }
 
 #[utoipa::path(
