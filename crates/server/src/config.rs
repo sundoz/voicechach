@@ -121,6 +121,7 @@ impl Settings {
                     .separator("__")
                     .list_separator(",")
                     .with_list_parse_key("server.cors_origins")
+                    .with_list_parse_key("voice.turn.urls")
                     .try_parsing(true),
             )
             .build()?
@@ -133,6 +134,15 @@ pub struct VoiceSettings {
     pub url: String,
     pub api_key: String,
     pub api_secret: String,
+    pub turn: Option<TurnSettings>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TurnSettings {
+    pub urls: Vec<String>,
+    pub secret: String,
+    #[serde(default)]
+    pub relay_only: bool,
 }
 
 impl std::fmt::Debug for VoiceSettings {

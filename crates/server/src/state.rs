@@ -42,6 +42,18 @@ impl AppState {
                     && v.api_secret != auth.jwt_secret,
                 "voice requires a WebSocket URL, API key and distinct secret of at least 32 bytes"
             );
+            if let Some(turn) = &v.turn {
+                anyhow::ensure!(
+                    !turn.urls.is_empty() && turn.urls.iter().all(|url| valid_turn_url(url)),
+                    "voice.turn.urls requires TURN URIs"
+                );
+                anyhow::ensure!(
+                    turn.secret.len() >= 32
+                        && turn.secret != auth.jwt_secret
+                        && turn.secret != v.api_secret,
+                    "TURN requires a distinct secret of at least 32 bytes"
+                );
+            }
         }
         Ok(Self {
             db,
@@ -68,5 +80,49 @@ impl AppState {
             .context("failed to run migrations")?;
         tracing::info!("migrations applied");
         Ok(())
+    }
+}
+
+// A malformed entry makes RTCPeerConnection reject the whole ICE configuration.
+fn valid_turn_url(url: &str) -> bool {
+    let Some((scheme @ ("turn" | "turns"), rest)) = url.split_once(':') else {
+        return false;
+    };
+    let authority = match rest.split_once('?') {
+        None => rest,
+        Some((host, "transport=tcp")) => host,
+        Some((host, "transport=udp")) if scheme == "turn" => host,
+        _ => return false,
+    };
+    if authority.contains(['@', '/', '#', '%']) {
+        return false;
+    }
+    let Ok(addr) = authority.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let host = addr.host();
+    !host.is_empty() && (authority == host || addr.port_u16().is_some_and(|port| port > 0))
+}
+
+#[test]
+fn validate_turn_servers() {
+    for valid in [
+        "turn:localhost",
+        "turn:[::1]:3478?transport=udp",
+        "turns:example.org:5349?transport=tcp",
+    ] {
+        assert!(valid_turn_url(valid), "{valid}");
+    }
+    for bad in [
+        "turn://host",
+        "turn:host:70000",
+        "turn:host:0",
+        "turn:host/path",
+        "turn:user@host",
+        "turn:host?transport=http",
+        "turns:host?transport=udp",
+        "turn:?transport=tcp",
+    ] {
+        assert!(!valid_turn_url(bad), "{bad}");
     }
 }

@@ -383,7 +383,12 @@ function ruleLabel(field: string, code: string): string {
 }
 
 export function voiceTicket(channelId: string) {
-  return request<{ url: string; token: string; can_speak: boolean }>(
+  return request<{
+    url: string;
+    token: string;
+    can_speak: boolean;
+    turn?: { urls: string[]; username: string; credential: string; relay_only: boolean };
+  }>(
     `/channels/${channelId}/voice`, { method: "POST" },
   );
 }

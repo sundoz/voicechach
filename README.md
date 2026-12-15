@@ -46,6 +46,43 @@ make web
 Права проверяются при выдаче токена. Токен действует 120 секунд для входа,
 после подключения изменение ролей автоматически звонок не прерывает.
 
+### Проверка голоса через TURN
+
+Если прямое соединение с LiveKit недоступно, WebRTC может передавать звук
+через coturn. Локальный стенд принудительно включает этот режим. Клиенты
+подключаются к порту 3478 на loopback, а coturn пересылает медиапакеты
+только на адрес LiveKit в сети Docker `172.29.84.0/28`.
+
+```bash
+docker compose -f docker-compose.yml -f compose.voice.yml -f compose.turn.yml up -d --build
+```
+
+Для ручной проверки запустите веб-клиент как в разделе выше. Для автоматической
+проверки используйте Python 3.12 и локальную тестовую базу. Каждый запуск
+создаёт двух пользователей, гильдию и голосовой канал. Первый клиент отправляет
+тон, второй проверяет полученные аудиокадры. Оба используют только TURN.
+
+```bash
+python3 -m venv /tmp/voice-turn
+/tmp/voice-turn/bin/pip install livekit==1.3.0
+/tmp/voice-turn/bin/python load/voice_turn.py udp
+/tmp/voice-turn/bin/python load/voice_turn.py tcp
+docker compose -f docker-compose.yml -f compose.voice.yml -f compose.turn.yml logs livekit | grep '"connectionType": "turn"'
+```
+
+Для возврата к обычному режиму остановите стенд командой
+`docker compose -f docker-compose.yml -f compose.voice.yml -f compose.turn.yml down`
+и запустите вариант без `compose.turn.yml`. Том PostgreSQL сохранится.
+
+Настройки TURN опциональны и задаются вместе с настройками LiveKit.
+
+- `APP__VOICE__TURN__URLS` содержит адреса `turn:` или `turns:` через запятую. При наличии списка он заменяет ICE-серверы из ответа LiveKit.
+- `APP__VOICE__TURN__SECRET` совпадает с `static-auth-secret` coturn. Используйте отдельный случайный секрет длиной от 32 байт. API выдаёт временные данные на один час после проверки доступа к каналу. Для нового подключения после истечения срока нужно заново войти в звонок.
+- `APP__VOICE__TURN__RELAY_ONLY` по умолчанию выключен. Значение `true` исключает прямые ICE-кандидаты клиента.
+
+В примере нет TLS, используются тестовые секреты. Для внешней сети нужны доступные
+адреса TURN и SFU, настройка портов, TLS и отдельная проверка за NAT.
+
 ### Работа с БД
 
 Нужен `sqlx-cli`: `cargo install sqlx-cli --no-default-features --features postgres,rustls`.
