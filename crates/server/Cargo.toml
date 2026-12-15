@@ -26,6 +26,7 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+utoipa = { version = "6.0.0", features = ["chrono", "uuid"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

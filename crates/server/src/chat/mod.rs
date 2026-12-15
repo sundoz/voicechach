@@ -1,0 +1,122 @@
+//! Текстовый чат: гильдии, роли, каналы, сообщения.
+//!
+//! Права — битовая маска. Роли только добавляют биты (побитовое ИЛИ),
+//! забрать право может только правка роли, у которой оно уже есть.
+//! Владелец гильдии проходит любую проверку, отдельного бита у него нет.
+
+mod repo;
+mod routes;
+mod service;
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+pub(crate) use routes::{ApiDoc, channel_router, guild_router};
+
+/// Канал виден, история читается.
+pub const VIEW_CHANNEL: i64 = 1 << 0;
+/// Можно писать в текстовый канал.
+pub const SEND_MESSAGES: i64 = 1 << 1;
+/// Можно удалять чужие сообщения.
+pub const MANAGE_MESSAGES: i64 = 1 << 2;
+/// Можно создавать каналы.
+pub const MANAGE_CHANNELS: i64 = 1 << 3;
+/// Можно создавать роли и назначать их.
+pub const MANAGE_ROLES: i64 = 1 << 4;
+/// Зарезервировано под настройки гильдии.
+pub const MANAGE_GUILD: i64 = 1 << 5;
+
+/// Все биты, которые можно записать в роль. Остальные отклоняются.
+pub const KNOWN_PERMISSIONS: i64 =
+    VIEW_CHANNEL | SEND_MESSAGES | MANAGE_MESSAGES | MANAGE_CHANNELS | MANAGE_ROLES | MANAGE_GUILD;
+
+/// Роль @everyone: пол и право писать. Её получает каждый участник.
+pub const EVERYONE_PERMISSIONS: i64 = VIEW_CHANNEL | SEND_MESSAGES;
+
+pub(crate) const EVERYONE_ROLE: &str = "@everyone";
+
+#[derive(Debug)]
+pub(crate) struct Access {
+    pub is_owner: bool,
+    pub permissions: i64,
+}
+
+impl Access {
+    pub(crate) fn allows(&self, bit: i64) -> bool {
+        self.is_owner || self.permissions & bit == bit
+    }
+}
+
+/// Сервер, в котором состоят участники.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Guild {
+    pub id: Uuid,
+    pub name: String,
+    pub owner_id: Uuid,
+    pub invite_code: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Канал гильдии. `guild_id = null` зарезервирован под личные сообщения.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Channel {
+    pub id: Uuid,
+    pub guild_id: Option<Uuid>,
+    pub kind: String,
+    pub name: String,
+    pub position: i32,
+}
+
+/// Роль и её маска прав.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Role {
+    pub id: Uuid,
+    pub guild_id: Uuid,
+    pub name: String,
+    pub permissions: i64,
+    pub position: i32,
+}
+
+/// Сообщение, которое ещё не удалено. Удалённые в выдачу не попадают.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Message {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub author_id: Uuid,
+    pub author_username: String,
+    pub content: String,
+    pub reply_to: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
+}
+
+/// Страница истории. Сообщения идут от новых к старым.
+/// `next_before` — курсор следующей, более старой страницы.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessagePage {
+    pub messages: Vec<Message>,
+    pub next_before: Option<Uuid>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_bypasses_bits_and_roles_only_add() {
+        let member = Access {
+            is_owner: false,
+            permissions: EVERYONE_PERMISSIONS,
+        };
+        assert!(member.allows(SEND_MESSAGES));
+        assert!(!member.allows(MANAGE_CHANNELS));
+
+        let owner = Access {
+            is_owner: true,
+            permissions: 0,
+        };
+        assert!(owner.allows(MANAGE_ROLES));
+    }
+}

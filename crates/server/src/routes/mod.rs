@@ -1,13 +1,16 @@
 mod health;
 
-use axum::Router;
+use axum::{Router, routing::get};
 
-use crate::{auth, error::AppError, state::AppState, users};
+use crate::{auth, chat, error::AppError, openapi, state::AppState, users};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .nest("/health", health::router())
         .nest("/auth", auth::router())
         .nest("/users", users::router())
+        .nest("/guilds", chat::guild_router())
+        .nest("/channels", chat::channel_router())
+        .route("/openapi.json", get(openapi::spec))
         .fallback(|| async { AppError::NotFound })
 }

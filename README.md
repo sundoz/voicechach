@@ -38,13 +38,24 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | POST | `/auth/refresh` | `{refresh_token}` → новая пара токенов (старый гасится) |
 | POST | `/auth/logout` | `{refresh_token}` → отзыв сессии устройства |
 | GET | `/users/@me` | текущий пользователь, `Authorization: Bearer <access_token>` |
+| POST | `/guilds` | `{name}` → гильдия, создатель становится владельцем |
+| GET | `/guilds` | гильдии текущего пользователя |
+| POST | `/guilds/join` | `{invite_code}` → вступить (повторно — тот же ответ) |
+| GET | `/guilds/{guild_id}` | одна гильдия, только для участника |
+| GET, POST | `/guilds/{guild_id}/channels` | каналы; создать может тот, у кого `MANAGE_CHANNELS` |
+| GET, POST | `/guilds/{guild_id}/roles` | роли; маска прав — `permissions` |
+| PATCH | `/guilds/{guild_id}/roles/{role_id}` | `{permissions}` |
+| POST | `/guilds/{guild_id}/members/{user_id}/roles` | `{role_id}` → 204 |
+| GET, POST | `/channels/{channel_id}/messages` | история (`?before&limit`) и новое сообщение |
+| PATCH, DELETE | `/channels/{channel_id}/messages/{message_id}` | правка автором, удаление автором или с `MANAGE_MESSAGES` |
+| GET | `/openapi.json` | OpenAPI этой части API |
 | GET | `/health/live`, `/health/ready` | проверки для оркестратора |
 
 ## Структура
 
 ```
-web/                  клиент (Vite): вход, сессия, профиль
-crates/server/        HTTP/WS API
+web/                  клиент (Vite): вход, серверы, каналы, сообщения
+crates/server/        HTTP API
   config/             default.toml, production.toml
   src/
     main.rs           точка входа
@@ -56,6 +67,8 @@ crates/server/        HTTP/WS API
     extract.rs        ValidJson: JSON + валидация
     auth/             пароли, JWT, refresh-сессии, экстрактор AuthUser
     users/            модель пользователя, репозиторий, /users/@me
+    chat/             гильдии, роли, каналы, сообщения
+    openapi.rs        GET /openapi.json
     routes/           сборка роутера, health
   tests/              интеграционные тесты
 migrations/           SQL-миграции sqlx

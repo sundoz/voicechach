@@ -1,0 +1,409 @@
+//! Текстовый чат: гильдия, права, история. Каждому тесту — своя база.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{register, send};
+use serde_json::{Value, json};
+use server::chat::{EVERYONE_PERMISSIONS, MANAGE_CHANNELS, VIEW_CHANNEL};
+use sqlx::PgPool;
+
+fn token(res: &common::Response) -> String {
+    res.body["access_token"].as_str().unwrap().to_owned()
+}
+
+fn user_id(res: &common::Response) -> String {
+    res.body["user"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn authed(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: &str,
+) -> common::Response {
+    send(app, method, uri, body, Some(token)).await
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn messages_are_paged_edited_and_soft_deleted(pool: PgPool) {
+    let app = common::app(pool);
+    let alice = register(&app, "alice").await;
+    let token = token(&alice);
+
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name": "  Домашний "})),
+        &token,
+    )
+    .await;
+    assert_eq!(guild.status, StatusCode::CREATED, "{}", guild.body);
+    assert_eq!(guild.body["name"], "Домашний");
+    let guild_id = guild.body["id"].as_str().unwrap();
+
+    let channels = authed(
+        &app,
+        "GET",
+        &format!("/guilds/{guild_id}/channels"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(channels.status, StatusCode::OK, "{}", channels.body);
+    assert_eq!(channels.body[0]["name"], "общий");
+    assert_eq!(channels.body[0]["kind"], "text");
+    let channel_id = channels.body[0]["id"].as_str().unwrap();
+
+    for content in ["one", "two", "three"] {
+        let created = authed(
+            &app,
+            "POST",
+            &format!("/channels/{channel_id}/messages"),
+            Some(json!({"content": content})),
+            &token,
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        assert_eq!(created.body["author_username"], "alice");
+    }
+
+    let page = authed(
+        &app,
+        "GET",
+        &format!("/channels/{channel_id}/messages?limit=2"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body["messages"][0]["content"], "three");
+    assert_eq!(page.body["messages"][1]["content"], "two");
+    let cursor = page.body["next_before"].as_str().unwrap();
+
+    let older = authed(
+        &app,
+        "GET",
+        &format!("/channels/{channel_id}/messages?limit=2&before={cursor}"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(
+        older.body["messages"].as_array().unwrap().len(),
+        1,
+        "{}",
+        older.body
+    );
+    assert_eq!(older.body["messages"][0]["content"], "one");
+    assert!(older.body["next_before"].is_null());
+
+    let message_id = page.body["messages"][0]["id"].as_str().unwrap();
+    let edited = authed(
+        &app,
+        "PATCH",
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        Some(json!({"content": "  three!  "})),
+        &token,
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["content"], "three!");
+    assert!(edited.body["edited_at"].is_string());
+
+    let blank = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "   "})),
+        &token,
+    )
+    .await;
+    assert_eq!(blank.status, StatusCode::BAD_REQUEST, "{}", blank.body);
+
+    let voice = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/channels"),
+        Some(json!({"name": "комната", "kind": "voice"})),
+        &token,
+    )
+    .await;
+    assert_eq!(voice.status, StatusCode::CREATED, "{}", voice.body);
+    let voice_id = voice.body["id"].as_str().unwrap();
+    let rejected = authed(
+        &app,
+        "POST",
+        &format!("/channels/{voice_id}/messages"),
+        Some(json!({"content": "алло"})),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        rejected.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        rejected.body
+    );
+
+    let removed = authed(
+        &app,
+        "DELETE",
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+
+    let left = authed(
+        &app,
+        "GET",
+        &format!("/channels/{channel_id}/messages"),
+        None,
+        &token,
+    )
+    .await;
+    let contents: Vec<_> = left.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(contents, ["two", "one"]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn permissions_follow_roles_and_invites(pool: PgPool) {
+    let app = common::app(pool);
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+    let alice_token = token(&alice);
+    let bob_token = token(&bob);
+    let bob_id = user_id(&bob);
+
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name": "Круг"})),
+        &alice_token,
+    )
+    .await;
+    let guild_id = guild.body["id"].as_str().unwrap();
+    let invite = guild.body["invite_code"].as_str().unwrap();
+
+    let hidden = authed(
+        &app,
+        "GET",
+        &format!("/guilds/{guild_id}"),
+        None,
+        &bob_token,
+    )
+    .await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+
+    let joined = authed(
+        &app,
+        "POST",
+        "/guilds/join",
+        Some(json!({"invite_code": invite})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
+    assert_eq!(joined.body["id"], guild_id);
+
+    let denied = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/channels"),
+        Some(json!({"name": "тайная", "kind": "text"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+
+    let role = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/roles"),
+        Some(json!({"name": "моды", "permissions": MANAGE_CHANNELS})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(role.status, StatusCode::CREATED, "{}", role.body);
+    let role_id = role.body["id"].as_str().unwrap();
+
+    let assigned = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/members/{bob_id}/roles"),
+        Some(json!({"role_id": role_id})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(assigned.status, StatusCode::NO_CONTENT, "{}", assigned.body);
+
+    let allowed = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/channels"),
+        Some(json!({"name": "тайная", "kind": "text"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::CREATED, "{}", allowed.body);
+
+    let roles = authed(
+        &app,
+        "GET",
+        &format!("/guilds/{guild_id}/roles"),
+        None,
+        &alice_token,
+    )
+    .await;
+    let everyone = roles
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "@everyone")
+        .unwrap();
+    let everyone_id = everyone["id"].as_str().unwrap();
+
+    let muted = authed(
+        &app,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{everyone_id}"),
+        Some(json!({"permissions": VIEW_CHANNEL})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(muted.status, StatusCode::OK, "{}", muted.body);
+
+    let channel_id = authed(
+        &app,
+        "GET",
+        &format!("/guilds/{guild_id}/channels"),
+        None,
+        &alice_token,
+    )
+    .await
+    .body[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let bob_message = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "я тут"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(
+        bob_message.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        bob_message.body
+    );
+
+    let alice_message = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "слышу"})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(
+        alice_message.status,
+        StatusCode::CREATED,
+        "{}",
+        alice_message.body
+    );
+    let message_id = alice_message.body["id"].as_str().unwrap();
+
+    let restored = authed(
+        &app,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{everyone_id}"),
+        Some(json!({"permissions": EVERYONE_PERMISSIONS})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+
+    let bob_edit = authed(
+        &app,
+        "PATCH",
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        Some(json!({"content": "не моё"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(bob_edit.status, StatusCode::FORBIDDEN, "{}", bob_edit.body);
+
+    let bob_delete = authed(
+        &app,
+        "DELETE",
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        None,
+        &bob_token,
+    )
+    .await;
+    assert_eq!(
+        bob_delete.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        bob_delete.body
+    );
+
+    let alice_delete = authed(
+        &app,
+        "DELETE",
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        None,
+        &alice_token,
+    )
+    .await;
+    assert_eq!(
+        alice_delete.status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        alice_delete.body
+    );
+
+    let anonymous = send(&app, "POST", "/guilds", Some(json!({"name": "нет"})), None).await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        anonymous.body
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn openapi_lists_the_chat(pool: PgPool) {
+    let app = common::app(pool);
+    let res = send(&app, "GET", "/openapi.json", None, None).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert!(res.body["openapi"].as_str().unwrap().starts_with("3."));
+    let paths = res.body["paths"].as_object().unwrap();
+    for path in [
+        "/guilds",
+        "/guilds/join",
+        "/guilds/{guild_id}",
+        "/guilds/{guild_id}/channels",
+        "/guilds/{guild_id}/roles/{role_id}",
+        "/channels/{channel_id}/messages",
+        "/channels/{channel_id}/messages/{message_id}",
+    ] {
+        assert!(paths.contains_key(path), "missing {path}");
+    }
+    assert!(res.body["components"]["securitySchemes"]["bearer"].is_object());
+}
