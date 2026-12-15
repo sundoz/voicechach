@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::{
     Router,
     body::Body,
-    http::{Request, StatusCode, header},
+    http::{HeaderMap, Request, StatusCode, header},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use server::{app, config::Settings, state::AppState};
+use sha1::Sha1;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
@@ -34,7 +37,47 @@ pub async fn app_with(pool: PgPool, settings: Settings) -> Router {
 
 pub struct Response {
     pub status: StatusCode,
+    pub headers: HeaderMap,
     pub body: Value,
+}
+
+/// Временные TURN-данные нельзя отдавать из кэша.
+pub fn assert_no_store(response: &Response) {
+    assert_eq!(
+        response
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "{:?}",
+        response.headers
+    );
+}
+
+/// Имя — `срок:id`, подпись — HMAC-SHA1 этого имени общим секретом.
+pub fn assert_turn_credential(turn: &Value, user_id: &str, secret: &str) {
+    assert!(turn.get("secret").is_none(), "{turn}");
+    let username = turn["username"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{turn}"));
+    let (expiry, id) = username
+        .split_once(':')
+        .unwrap_or_else(|| panic!("{username}"));
+    assert_eq!(id, user_id);
+    let expiry: i64 = expiry.parse().unwrap_or_else(|_| panic!("{username}"));
+    let skew = expiry - chrono::Utc::now().timestamp() - 3600;
+    assert!(skew.abs() <= 30, "expiry offset {skew} for {username}");
+    let signature = STANDARD
+        .decode(
+            turn["credential"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{turn}")),
+        )
+        .unwrap_or_else(|_| panic!("{turn}"));
+    let mut mac = Hmac::<Sha1>::new_from_slice(secret.as_bytes()).expect("hmac key");
+    mac.update(username.as_bytes());
+    mac.verify_slice(&signature)
+        .unwrap_or_else(|_| panic!("credential does not match {username}"));
 }
 
 pub async fn send(
@@ -59,13 +102,18 @@ pub async fn send(
     // Router — это Service; clone дешёвый, oneshot выполняет один запрос.
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
+    let headers = res.headers().clone();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let body = if bytes.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&bytes).unwrap()
     };
-    Response { status, body }
+    Response {
+        status,
+        headers,
+        body,
+    }
 }
 
 pub async fn post(app: &Router, uri: &str, body: Value) -> Response {

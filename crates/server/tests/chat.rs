@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{register, send};
+use common::{assert_no_store, assert_turn_credential, register, send};
 use serde_json::{Value, json};
 use server::chat::{
     EVERYONE_PERMISSIONS, MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL,
@@ -522,7 +522,8 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
     let relay = common::app_with(pool.clone(), settings).await;
     let alice = register(&app, "alice").await;
     let owner = token(&alice);
-    let bob = token(&register(&app, "bob").await);
+    let bob_account = register(&app, "bob").await;
+    let bob = token(&bob_account);
     let guild = authed(
         &app,
         "POST",
@@ -575,6 +576,7 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
         .claims
     };
     let response = authed(&app, "POST", &endpoint, None, &owner).await;
+    assert_no_store(&response);
     assert!(response.body.get("turn").is_none());
     let ticket = claims(response);
     assert_eq!(ticket["iss"], "testkey");
@@ -601,11 +603,15 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
         .await
         .unwrap();
     let response = authed(&relay, "POST", &endpoint, None, &bob).await;
+    assert_no_store(&response);
     let turn = &response.body["turn"];
     assert_eq!(turn["relay_only"], true);
     assert_eq!(turn["urls"], json!(["turn:localhost:3478"]));
-    assert!(turn["credential"].is_string());
-    assert!(turn.get("secret").is_none());
+    assert_turn_credential(
+        turn,
+        &user_id(&bob_account),
+        "test-only-turn-secret-0123456789abcdef",
+    );
     let listener = claims(response);
     assert_ne!(listener["sub"], ticket["sub"]);
     assert_eq!(listener["video"]["canPublish"], false);
