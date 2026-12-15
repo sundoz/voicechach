@@ -30,7 +30,7 @@ async fn authed(
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn messages_are_paged_edited_and_soft_deleted(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let alice = register(&app, "alice").await;
     let token = token(&alice);
 
@@ -179,7 +179,7 @@ async fn messages_are_paged_edited_and_soft_deleted(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn permissions_follow_roles_and_invites(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
     let alice_token = token(&alice);
@@ -391,7 +391,7 @@ async fn permissions_follow_roles_and_invites(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn moderator_cannot_strip_a_stronger_role(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
     let alice_token = token(&alice);
@@ -481,7 +481,7 @@ async fn moderator_cannot_strip_a_stronger_role(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn openapi_lists_the_chat(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let res = send(&app, "GET", "/openapi.json", None, None).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
     assert!(res.body["openapi"].as_str().unwrap().starts_with("3."));

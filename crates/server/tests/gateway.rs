@@ -15,7 +15,7 @@ use common::{register, send};
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn socket_fans_out_messages_typing_and_presence(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
     let carol = register(&app, "carol").await;
@@ -152,7 +152,7 @@ async fn socket_fans_out_messages_typing_and_presence(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn identify_rejects_a_bad_token(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -166,6 +166,128 @@ async fn identify_rejects_a_bad_token(pool: PgPool) {
     assert_eq!(frame["code"], "unauthorized");
 
     server.abort();
+}
+
+/// Два процесса с одним Redis: сообщение и presence доходят не только туда,
+/// где их породили. Второе соединение того же пользователя не шлёт повторный
+/// online и не снимает его, пока жив первый сокет.
+#[sqlx::test(migrations = "../../migrations")]
+async fn events_cross_a_second_instance(pool: PgPool) {
+    let settings = common::test_settings();
+    let app_a = common::app_with(pool.clone(), settings.clone()).await;
+    let app_b = common::app_with(pool, settings).await;
+
+    let alice = register(&app_a, "alice").await;
+    let bob = register(&app_a, "bob").await;
+    let alice_token = token(&alice);
+    let bob_token = token(&bob);
+    let guild = authed(
+        &app_a,
+        "POST",
+        "/guilds",
+        Some(json!({"name": "Два"})),
+        &alice_token,
+    )
+    .await;
+    let guild_id = guild.body["id"].as_str().unwrap();
+    let invite = guild.body["invite_code"].as_str().unwrap();
+    authed(
+        &app_a,
+        "POST",
+        "/guilds/join",
+        Some(json!({"invite_code": invite})),
+        &bob_token,
+    )
+    .await;
+    let channel_id = authed(
+        &app_a,
+        "GET",
+        &format!("/guilds/{guild_id}/channels"),
+        None,
+        &alice_token,
+    )
+    .await
+    .body[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (addr_a, server_a) = spawn(app_a.clone()).await;
+    let (addr_b, server_b) = spawn(app_b.clone()).await;
+
+    let mut bob_ws = dial(addr_a).await;
+    push(&mut bob_ws, json!({ "op": "identify", "token": bob_token })).await;
+    assert_eq!(next_frame(&mut bob_ws).await["op"], "ready");
+
+    let mut alice_a = dial(addr_a).await;
+    push(
+        &mut alice_a,
+        json!({ "op": "identify", "token": alice_token }),
+    )
+    .await;
+    assert_eq!(next_frame(&mut alice_a).await["op"], "ready");
+    let online = next_frame(&mut bob_ws).await;
+    assert_eq!(online["event"], "PRESENCE_UPDATE");
+    assert_eq!(online["data"]["username"], "alice");
+    assert_eq!(online["data"]["status"], "online");
+
+    let mut alice_b = dial(addr_b).await;
+    push(
+        &mut alice_b,
+        json!({ "op": "identify", "token": alice_token }),
+    )
+    .await;
+    assert_eq!(next_frame(&mut alice_b).await["op"], "ready");
+    let again = timeout(Duration::from_millis(400), bob_ws.next()).await;
+    assert!(again.is_err(), "второе соединение не повторяет online");
+
+    push(
+        &mut bob_ws,
+        json!({ "op": "subscribe", "channel_id": channel_id }),
+    )
+    .await;
+    assert_eq!(next_frame(&mut bob_ws).await["op"], "subscribed");
+    let posted = authed(
+        &app_b,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "с другого инстанса"})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(posted.status, StatusCode::CREATED, "{}", posted.body);
+    let created = next_frame(&mut bob_ws).await;
+    assert_eq!(created["event"], "MESSAGE_CREATE");
+    assert_eq!(created["data"]["content"], "с другого инстанса");
+
+    drop(alice_a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut probe = dial(addr_b).await;
+    push(&mut probe, json!({ "op": "identify", "token": bob_token })).await;
+    let ready = next_frame(&mut probe).await;
+    let still_online = ready["presences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|presence| presence["username"] == "alice");
+    assert!(still_online, "alice stays online: {ready}");
+    drop(probe);
+    drop(alice_b);
+    let offline = next_frame(&mut bob_ws).await;
+    assert_eq!(offline["data"]["username"], "alice");
+    assert_eq!(offline["data"]["status"], "offline");
+
+    server_a.abort();
+    server_b.abort();
+}
+
+async fn spawn(app: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (addr, handle)
 }
 
 fn token(res: &common::Response) -> String {

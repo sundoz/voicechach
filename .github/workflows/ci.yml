@@ -35,6 +35,12 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U voicechach"
           --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgres://voicechach:voicechach@localhost:5432/voicechach
     steps:

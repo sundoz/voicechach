@@ -1,5 +1,7 @@
 #![allow(dead_code)] // каждый тестовый файл использует свою часть хелперов
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use axum::{
     Router,
     body::Body,
@@ -11,9 +13,22 @@ use server::{app, config::Settings, state::AppState};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-pub fn app(pool: PgPool) -> Router {
-    let settings = Settings::load().expect("config");
-    let state = AppState::with_pool(pool, &settings).expect("state");
+static PREFIX: AtomicU64 = AtomicU64::new(1);
+
+/// Свой префикс ключей, чтобы параллельные тесты не делили один канал Redis.
+pub fn test_settings() -> Settings {
+    let mut settings = Settings::load().expect("config");
+    let n = PREFIX.fetch_add(1, Ordering::Relaxed);
+    settings.redis.key_prefix = format!("t{}-{n}", std::process::id());
+    settings
+}
+
+pub async fn app(pool: PgPool) -> Router {
+    app_with(pool, test_settings()).await
+}
+
+pub async fn app_with(pool: PgPool, settings: Settings) -> Router {
+    let state = AppState::with_pool(pool, &settings).await.expect("state");
     app::router(state, &settings.server)
 }
 

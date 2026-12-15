@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -6,9 +8,13 @@ use http_body_util::BodyExt;
 use server::{app, config::Settings, state::AppState};
 use tower::ServiceExt;
 
+static PREFIX: AtomicU64 = AtomicU64::new(1);
+
 async fn test_app(db_url: &str) -> axum::Router {
     let mut settings = Settings::load().expect("config");
     settings.database.url = db_url.to_string();
+    let n = PREFIX.fetch_add(1, Ordering::Relaxed);
+    settings.redis.key_prefix = format!("h{}-{n}", std::process::id());
     let state = AppState::new(&settings).await.expect("state");
     app::router(state, &settings.server)
 }

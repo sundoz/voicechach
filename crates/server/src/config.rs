@@ -8,6 +8,8 @@ use serde::Deserialize;
 pub struct Settings {
     pub server: ServerSettings,
     pub database: DatabaseSettings,
+    pub redis: RedisSettings,
+    pub rate_limit: RateLimitSettings,
     pub log: LogSettings,
     pub auth: AuthSettings,
 }
@@ -24,6 +26,44 @@ impl ServerSettings {
     pub fn addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct RedisSettings {
+    pub url: String,
+    pub key_prefix: String,
+}
+
+impl std::fmt::Debug for RedisSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedisSettings")
+            .field("url", &redact_redis_url(&self.url))
+            .field("key_prefix", &self.key_prefix)
+            .finish()
+    }
+}
+
+fn redact_redis_url(url: &str) -> String {
+    let Some(scheme) = url.find("://") else {
+        return url.to_owned();
+    };
+    let rest = &url[scheme + 3..];
+    let Some(at) = rest.find('@') else {
+        return url.to_owned();
+    };
+    if rest[..at].contains(':') {
+        format!("{}://[redacted]@{}", &url[..scheme], &rest[at + 1..])
+    } else {
+        url.to_owned()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateLimitSettings {
+    pub auth_per_minute: u32,
+    pub auth_burst: u32,
+    pub messages_per_minute: u32,
+    pub messages_burst: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]

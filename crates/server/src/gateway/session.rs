@@ -40,26 +40,39 @@ pub async fn run(socket: WebSocket, state: AppState) {
         return;
     };
 
-    // Подписка раньше publish, иначе первое «онлайн» потеряется для других,
-    // которые уже слушают. Своё событие это соединение отфильтрует.
+    // Локальная подписка раньше publish: кадр вернётся из Redis и не должен
+    // обогнать получателя. Своё «онлайн» это соединение отфильтрует.
     let mut events = state.gateway.subscribe();
-    let fresh = state.gateway.join(user.id, &user.username);
+    let fresh = match state.gateway.join(user.id, &user.username).await {
+        Ok(fresh) => fresh,
+        Err(error) => {
+            tracing::warn!(%error, "presence join failed");
+            return;
+        }
+    };
     let _guard = OfflineOnDrop {
         hub: state.gateway.clone(),
         user_id: user.id,
     };
     if fresh {
-        state.gateway.publish(Dispatch::PresenceUpdate(Presence {
-            user_id: user.id,
-            username: user.username.clone(),
-            status: PresenceStatus::Online,
-        }));
+        state
+            .gateway
+            .publish(Dispatch::PresenceUpdate(Presence {
+                user_id: user.id,
+                username: user.username.clone(),
+                status: PresenceStatus::Online,
+            }))
+            .await;
     }
 
+    let presences = state.gateway.online().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "presence list failed");
+        Vec::new()
+    });
     let ready = json!({
         "op": "ready",
         "user": { "id": user.id, "username": user.username },
-        "presences": state.gateway.online(),
+        "presences": presences,
     });
     if !send_json(&mut sink, &ready).await {
         return;
@@ -219,11 +232,14 @@ where
     match may_type(&state.db, user.id, channel_id).await {
         Ok(()) => {
             typing_at.insert(channel_id, Instant::now());
-            state.gateway.publish(Dispatch::Typing(Typing {
-                channel_id,
-                user_id: user.id,
-                username: user.username.clone(),
-            }));
+            state
+                .gateway
+                .publish(Dispatch::Typing(Typing {
+                    channel_id,
+                    user_id: user.id,
+                    username: user.username.clone(),
+                }))
+                .await;
             true
         }
         Err(error) => send_app_error(sink, error).await,
@@ -263,6 +279,7 @@ where
         AppError::Forbidden => ("forbidden", "forbidden"),
         AppError::BadRequest(message) => return send_error(sink, "bad_request", &message).await,
         AppError::Unauthorized => ("unauthorized", "unauthorized"),
+        AppError::RateLimited => ("rate_limited", "too many requests"),
         other => {
             tracing::error!(error = ?other, "websocket request failed");
             ("internal", "internal server error")
@@ -301,12 +318,21 @@ struct OfflineOnDrop {
 
 impl Drop for OfflineOnDrop {
     fn drop(&mut self) {
-        if let Some(username) = self.hub.leave(self.user_id) {
-            self.hub.publish(Dispatch::PresenceUpdate(Presence {
-                user_id: self.user_id,
-                username,
-                status: PresenceStatus::Offline,
-            }));
-        }
+        let hub = self.hub.clone();
+        let user_id = self.user_id;
+        tokio::spawn(async move {
+            match hub.leave(user_id).await {
+                Ok(Some(username)) => {
+                    hub.publish(Dispatch::PresenceUpdate(Presence {
+                        user_id,
+                        username,
+                        status: PresenceStatus::Offline,
+                    }))
+                    .await;
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "presence leave failed"),
+            }
+        });
     }
 }

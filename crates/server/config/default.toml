@@ -12,6 +12,17 @@ url = "postgres://voicechach:voicechach@localhost:5432/voicechach"
 max_connections = 10
 run_migrations = true
 
+[redis]
+url = "redis://127.0.0.1:6379"
+key_prefix = "voicechach"
+
+# Всплеск и скорость пополнения. 0 отключает ведро.
+[rate_limit]
+auth_per_minute = 30
+auth_burst = 30
+messages_per_minute = 60
+messages_burst = 60
+
 [log]
 level = "info,server=debug,tower_http=debug,sqlx=warn"
 format = "pretty"

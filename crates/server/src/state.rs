@@ -13,7 +13,7 @@ pub struct AppState {
     pub db: PgPool,
     pub jwt: Arc<Jwt>,
     pub refresh_ttl: chrono::Duration,
-    /// События одного процесса. Между инстансами их разнесёт Redis на этапе 4.
+    /// События и presence. Несколько процессов делят один Redis.
     pub gateway: Hub,
 }
 
@@ -26,12 +26,12 @@ impl AppState {
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy(&settings.database.url)
             .context("invalid database url")?;
-        Self::with_pool(db, settings)
+        Self::with_pool(db, settings).await
     }
 
     /// Отдельный конструктор нужен тестам: `sqlx::test` сам создаёт пул
     /// к свежей временной базе.
-    pub fn with_pool(db: PgPool, settings: &Settings) -> anyhow::Result<Self> {
+    pub async fn with_pool(db: PgPool, settings: &Settings) -> anyhow::Result<Self> {
         let auth = &settings.auth;
         Ok(Self {
             db,
@@ -40,7 +40,13 @@ impl AppState {
                 chrono::Duration::seconds(auth.access_token_ttl_secs),
             )?),
             refresh_ttl: chrono::Duration::days(auth.refresh_token_ttl_days),
-            gateway: Hub::new(),
+            gateway: Hub::connect(
+                &settings.redis.url,
+                &settings.redis.key_prefix,
+                &settings.rate_limit,
+            )
+            .await
+            .context("redis")?,
         })
     }
 
