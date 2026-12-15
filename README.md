@@ -49,6 +49,7 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | GET, POST | `/channels/{channel_id}/messages` | история (`?before&limit`) и новое сообщение |
 | PATCH, DELETE | `/channels/{channel_id}/messages/{message_id}` | правка автором, удаление автором или с `MANAGE_MESSAGES` |
 | GET | `/openapi.json` | OpenAPI этой части API |
+| GET | `/ws` | WebSocket: первым кадром `identify`, дальше подписка на канал |
 | GET | `/health/live`, `/health/ready` | проверки для оркестратора |
 
 ## Структура
@@ -68,6 +69,7 @@ crates/server/        HTTP API
     auth/             пароли, JWT, refresh-сессии, экстрактор AuthUser
     users/            модель пользователя, репозиторий, /users/@me
     chat/             гильдии, роли, каналы, сообщения
+    gateway/          WebSocket: события, «печатает…», presence
     openapi.rs        GET /openapi.json
     routes/           сборка роутера, health
   tests/              интеграционные тесты

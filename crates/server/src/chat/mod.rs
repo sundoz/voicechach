@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 pub(crate) use routes::{ApiDoc, channel_router, guild_router};
+pub(crate) use service::{may_type, watch_channel};
 
 /// Канал виден, история читается.
 pub const VIEW_CHANNEL: i64 = 1 << 0;
@@ -80,7 +81,7 @@ pub struct Role {
 }
 
 /// Сообщение, которое ещё не удалено. Удалённые в выдачу не попадают.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Message {
     pub id: Uuid,
     pub channel_id: Uuid,

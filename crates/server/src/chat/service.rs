@@ -260,6 +260,20 @@ pub async fn delete_message(
     Ok(())
 }
 
+/// Текстовый канал, который участнику можно слушать по WebSocket.
+pub async fn watch_channel(db: &PgPool, user_id: Uuid, channel_id: Uuid) -> AppResult<Channel> {
+    let (channel, _) = readable_channel(db, user_id, channel_id).await?;
+    text_only(&channel)?;
+    Ok(channel)
+}
+
+/// Можно ли слать «печатает…» в этот канал.
+pub async fn may_type(db: &PgPool, user_id: Uuid, channel_id: Uuid) -> AppResult<()> {
+    let (channel, access) = readable_channel(db, user_id, channel_id).await?;
+    text_only(&channel)?;
+    require(&access, SEND_MESSAGES)
+}
+
 async fn readable_channel(
     db: &PgPool,
     user_id: Uuid,

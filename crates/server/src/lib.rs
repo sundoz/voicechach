@@ -7,6 +7,7 @@ pub mod chat;
 pub mod config;
 pub mod error;
 pub mod extract;
+mod gateway;
 pub(crate) mod openapi;
 pub mod routes;
 pub mod state;

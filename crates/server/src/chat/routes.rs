@@ -12,7 +12,9 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::{Channel, Guild, Message, MessagePage, Role, service};
-use crate::{auth::AuthUser, error::AppResult, extract::ValidJson, state::AppState};
+use crate::{
+    auth::AuthUser, error::AppResult, extract::ValidJson, gateway::Dispatch, state::AppState,
+};
 
 pub(crate) fn guild_router() -> Router<AppState> {
     Router::new()
@@ -386,6 +388,9 @@ async fn create_message(
     let message =
         service::create_message(&state.db, user.id, channel_id, &body.content, body.reply_to)
             .await?;
+    state
+        .gateway
+        .publish(Dispatch::MessageCreate(message.clone()));
     Ok((StatusCode::CREATED, Json(message)))
 }
 
@@ -412,9 +417,12 @@ async fn update_message(
     Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
     ValidJson(body): ValidJson<UpdateMessage>,
 ) -> AppResult<Json<Message>> {
-    Ok(Json(
-        service::update_message(&state.db, user.id, channel_id, message_id, &body.content).await?,
-    ))
+    let message =
+        service::update_message(&state.db, user.id, channel_id, message_id, &body.content).await?;
+    state
+        .gateway
+        .publish(Dispatch::MessageUpdate(message.clone()));
+    Ok(Json(message))
 }
 
 #[utoipa::path(
@@ -439,6 +447,10 @@ async fn delete_message(
     Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
     service::delete_message(&state.db, user.id, channel_id, message_id).await?;
+    state.gateway.publish(Dispatch::MessageDelete {
+        id: message_id,
+        channel_id,
+    });
     Ok(StatusCode::NO_CONTENT)
 }
 
