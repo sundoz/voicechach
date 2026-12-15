@@ -381,3 +381,9 @@ function ruleLabel(field: string, code: string): string {
   if (field === "password") return "от 8 до 128 символов";
   return code || "некорректное значение";
 }
+
+export function voiceTicket(channelId: string) {
+  return request<{ url: string; token: string; can_speak: boolean }>(
+    `/channels/${channelId}/voice`, { method: "POST" },
+  );
+}

@@ -1,3 +1,4 @@
+import { VoiceRoom } from "./VoiceRoom";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -398,9 +399,9 @@ export function ChatScreen({
               className="ghost"
               type="button"
               onClick={() => {
-                void logout()
-                  .then(onLogout)
-                  .catch((cause: unknown) => setError(explain(cause)));
+                // Завершаем звонок, даже если сервер не отвечает на отзыв токена.
+                void logout();
+                onLogout();
               }}
             >
               выйти
@@ -489,6 +490,8 @@ export function ChatScreen({
         <div id="messages" className="col-scroll" ref={listRef}>
           {!channel ? (
             <p className="hint">Выберите канал.</p>
+          ) : channel.kind === "voice" ? (
+            <VoiceRoom key={channel.id} channelId={channel.id} />
           ) : channel.kind === "text" && messages.length === 0 ? (
             <p className="hint">В канале пока пусто. Напишите первое сообщение.</p>
           ) : (
@@ -553,11 +556,6 @@ export function ChatScreen({
           )}
         </div>
         <p className="error">{error}</p>
-        {channel?.kind === "voice" ? (
-          <p className="voice-note">
-            Голосовые каналы пока только в списке: говорить в них можно будет на этапе голоса.
-          </p>
-        ) : null}
         {channel?.kind === "text" ? (
           <form
             className="composer"

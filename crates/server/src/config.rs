@@ -12,6 +12,8 @@ pub struct Settings {
     pub rate_limit: RateLimitSettings,
     pub log: LogSettings,
     pub auth: AuthSettings,
+    #[serde(default)]
+    pub voice: Option<VoiceSettings>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,5 +125,18 @@ impl Settings {
             )
             .build()?
             .try_deserialize()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct VoiceSettings {
+    pub url: String,
+    pub api_key: String,
+    pub api_secret: String,
+}
+
+impl std::fmt::Debug for VoiceSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VoiceSettings([redacted])")
     }
 }

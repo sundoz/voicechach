@@ -308,7 +308,6 @@ input:focus {
 .kind,
 .invite,
 .hint,
-.voice-note,
 .older {
   color: var(--muted);
 }
@@ -318,8 +317,7 @@ input:focus {
   font-size: 0.8rem;
 }
 
-.hint,
-.voice-note {
+.hint {
   margin: 0;
   padding: 0.7rem;
   line-height: 1.4;
@@ -329,10 +327,6 @@ input:focus {
   margin: 0.35rem 0 0;
   font-size: 0.85rem;
   overflow-wrap: anywhere;
-}
-
-.voice-note {
-  border-top: 1px solid var(--line);
 }
 
 .older {
@@ -440,3 +434,8 @@ select {
     max-height: 50vh;
   }
 }
+
+.voice { padding: 1rem; }
+.voice .speaking { color: var(--accent); font-weight: 650; }
+.voice-controls { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.voice-controls button { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: .7rem; padding: .6rem; }
