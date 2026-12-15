@@ -1,12 +1,23 @@
-import { useEffect, useRef, useState } from "react";
-import type { Room } from "livekit-client";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { RemoteTrack, Room } from "livekit-client";
 import { ApiError, explain, voiceTicket } from "./api";
 
 type Member = { id: string; name: string; speaking: boolean; mic: boolean };
 
+// LiveKit снимает muted в startAudio(). Пока звук выключен, трек отсоединён.
+function ParticipantAudio({ track }: { track: RemoteTrack }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  useLayoutEffect(() => {
+    const element = ref.current!;
+    track.attach(element);
+    return () => { track.detach(element); };
+  }, [track]);
+  return <audio ref={ref} autoPlay />;
+}
+
 export function VoiceRoom({ channelId }: { channelId: string }) {
   const current = useRef<Room | null>(null);
-  const audio = useRef<HTMLDivElement>(null);
+  const [tracks, setTracks] = useState<RemoteTrack[]>([]);
   const [status, setStatus] = useState<"idle" | "joining" | "connected" | "retrying">("idle");
   const [members, setMembers] = useState<Member[]>([]);
   const [canSpeak, setCanSpeak] = useState(false);
@@ -20,7 +31,6 @@ export function VoiceRoom({ channelId }: { channelId: string }) {
     if (!joined) return;
     let disposed = false;
     let room: Room | undefined;
-    const container = audio.current!;
     setStatus("joining");
     setError("");
     setDeaf(false);
@@ -53,11 +63,11 @@ export function VoiceRoom({ channelId }: { channelId: string }) {
         .on(RoomEvent.LocalTrackUnpublished, refresh)
         .on(RoomEvent.TrackSubscribed, track => {
           if (disposed || track.kind !== "audio") return;
-          const element = track.attach();
-          element.muted = container.dataset.deaf === "true";
-          container.append(element);
+          setTracks(previous => previous.includes(track) ? previous : [...previous, track]);
         })
-        .on(RoomEvent.TrackUnsubscribed, track => track.detach().forEach(el => el.remove()))
+        .on(RoomEvent.TrackUnsubscribed, track => {
+          if (!disposed) setTracks(previous => previous.filter(item => item !== track));
+        })
         .on(RoomEvent.AudioPlaybackStatusChanged, () => setBlocked(!client.canPlaybackAudio))
         .on(RoomEvent.Reconnecting, () => setStatus("retrying"))
         .on(RoomEvent.Reconnected, () => { refresh(); setStatus("connected"); })
@@ -85,8 +95,10 @@ export function VoiceRoom({ channelId }: { channelId: string }) {
       disposed = true;
       current.current = null;
       room?.removeAllListeners();
+      // disconnect() может ждать сигналинг. Останавливаем захват сразу.
+      room?.localParticipant.audioTrackPublications.forEach(p => p.track?.stop());
       void room?.disconnect();
-      container.replaceChildren();
+      setTracks([]);
       setMembers([]);
       setStatus("idle");
     };
@@ -108,7 +120,7 @@ export function VoiceRoom({ channelId }: { channelId: string }) {
   }
 
   return <section className="voice">
-    <div ref={audio} data-deaf={deaf} />
+    {joined && !deaf && tracks.map(track => <ParticipantAudio key={track.sid} track={track} />)}
     {!joined ? <>
       <p className="hint">При входе микрофон выключен. Смена канала завершит звонок.</p>
       <button className="submit" onClick={() => setJoined(true)}>Войти в голосовой канал</button>
@@ -123,11 +135,10 @@ export function VoiceRoom({ channelId }: { channelId: string }) {
           {canSpeak ? <button disabled={busy} onClick={toggleMic}>
             {members[0]?.mic ? "Выключить микрофон" : "Включить микрофон"}
           </button> : <span>Только прослушивание</span>}
-          <button onClick={() => {
-            audio.current?.querySelectorAll("audio").forEach(el => { el.muted = !deaf; });
-            setDeaf(!deaf);
-          }}>{deaf ? "Включить звук" : "Выключить звук"}</button>
-          {blocked && <button onClick={() => void current.current?.startAudio().catch(() =>
+          <button onClick={() => setDeaf(value => !value)}>
+            {deaf ? "Включить звук" : "Выключить звук"}
+          </button>
+          {blocked && !deaf && <button onClick={() => void current.current?.startAudio().catch(() =>
             setError("Браузер заблокировал звук."))}>Разрешить звук</button>}
         </>}
         <button onClick={() => setJoined(false)}>Выйти из звонка</button>

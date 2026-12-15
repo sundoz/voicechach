@@ -399,9 +399,9 @@ export function ChatScreen({
               className="ghost"
               type="button"
               onClick={() => {
-                void logout()
-                  .then(onLogout)
-                  .catch((cause: unknown) => setError(explain(cause)));
+                // Завершаем звонок, даже если сервер не отвечает на отзыв токена.
+                void logout();
+                onLogout();
               }}
             >
               выйти
