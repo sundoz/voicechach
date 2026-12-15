@@ -17,6 +17,7 @@ import {
   type Guild,
   type User,
 } from "./api";
+import { connectGateway, type Gateway, type Presence } from "./gateway";
 import { Health } from "./Health";
 
 type ScrollMode = "bottom" | "preserve" | "none";
@@ -45,10 +46,14 @@ export function ChatScreen({
   const [draft, setDraft] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  const [socket, setSocket] = useState<"connecting" | "live" | "offline">("connecting");
+  const [online, setOnline] = useState<Record<string, string>>({});
+  const [typing, setTyping] = useState<Record<string, string>>({});
 
   const busyRef = useRef(false);
   const ticket = useRef(0);
   const channelRef = useRef<string | null>(null);
+  const gatewayRef = useRef<Gateway | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollMode = useRef<ScrollMode>("bottom");
   const preserveHeight = useRef(0);
@@ -128,6 +133,70 @@ export function ChatScreen({
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const timers = new Set<number>();
+    const gateway = connectGateway({
+      onStatus: setSocket,
+      onReady: (presences) => setOnline(presenceMap(presences)),
+      onPresence: (presence) => {
+        setOnline((current) => applyPresence(current, presence));
+      },
+      onTyping: (event) => {
+        if (event.channel_id !== channelRef.current || event.user_id === user.id) return;
+        setTyping((current) => ({ ...current, [event.user_id]: event.username }));
+        const timer = window.setTimeout(() => {
+          timers.delete(timer);
+          setTyping((current) => {
+            if (!(event.user_id in current)) return current;
+            const next = { ...current };
+            delete next[event.user_id];
+            return next;
+          });
+        }, 5000);
+        timers.add(timer);
+      },
+      onMessageCreate: (message) => {
+        if (message.channel_id !== channelRef.current) return;
+        const node = listRef.current;
+        const stick = !node || node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+        if (stick) scrollMode.current = "bottom";
+        setMessages((current) =>
+          current.some((item) => item.id === message.id) ? current : [...current, message],
+        );
+      },
+      onMessageUpdate: (message) => {
+        if (message.channel_id !== channelRef.current) return;
+        setMessages((current) => current.map((item) => (item.id === message.id ? message : item)));
+      },
+      onMessageDelete: (id, channelId) => {
+        if (channelId !== channelRef.current) return;
+        setMessages((current) => current.filter((item) => item.id !== id));
+      },
+      onLagged: (channelId) => {
+        void listMessages(channelId)
+          .then((page) => {
+            if (channelRef.current !== channelId) return;
+            scrollMode.current = "bottom";
+            setMessages(page.messages.slice().reverse());
+            setNextBefore(page.next_before);
+          })
+          .catch((cause: unknown) => setError(explain(cause)));
+      },
+    });
+    gatewayRef.current = gateway;
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+      gateway.close();
+      gatewayRef.current = null;
+    };
+  }, [user.id]);
+
+  useEffect(() => {
+    setTyping({});
+    const id = channel?.kind === "text" ? channel.id : null;
+    gatewayRef.current?.subscribe(id);
+  }, [user.id, channel?.id, channel?.kind]);
 
   useLayoutEffect(() => {
     const node = listRef.current;
@@ -238,6 +307,20 @@ export function ChatScreen({
       setNextBefore(page.next_before);
     });
   }
+
+  const typingNames = Object.entries(typing)
+    .filter(([id]) => id !== user.id)
+    .map(([, name]) => name);
+  const onlineNames = Object.entries(online)
+    .filter(([id]) => id !== user.id)
+    .map(([, name]) => name);
+  const liveLine = typingNames.length
+    ? `${typingNames.join(", ")} печатает…`
+    : onlineNames.length
+      ? `в сети: ${onlineNames.join(", ")}`
+      : socket === "offline"
+        ? "нет связи с событиями"
+        : "";
 
   return (
     <div className="chat-shell">
@@ -390,6 +473,7 @@ export function ChatScreen({
           <h1>
             {channel ? (channel.kind === "voice" ? `${channel.name} · голос` : channel.name) : "Канал"}
           </h1>
+          {liveLine ? <p className="live-line">{liveLine}</p> : null}
         </div>
         {nextBefore ? (
           <button
@@ -488,7 +572,10 @@ export function ChatScreen({
               autoComplete="off"
               required
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                if (event.target.value.trim()) gatewayRef.current?.typing();
+              }}
             />
             <button className="submit" type="submit" disabled={busy}>
               отправить
@@ -498,6 +585,17 @@ export function ChatScreen({
       </section>
     </div>
   );
+}
+
+function presenceMap(presences: Presence[]): Record<string, string> {
+  return Object.fromEntries(presences.map((item) => [item.user_id, item.username]));
+}
+
+function applyPresence(current: Record<string, string>, presence: Presence): Record<string, string> {
+  const next = { ...current };
+  if (presence.status === "online") next[presence.user_id] = presence.username;
+  else delete next[presence.user_id];
+  return next;
 }
 
 function formatTime(value: string): string {

@@ -150,6 +150,13 @@ async function refresh(): Promise<Tokens> {
   return refreshFlight;
 }
 
+export async function ensureAccess(force = false): Promise<string> {
+  if (!force && accessToken) return accessToken;
+  accessToken = null;
+  const tokens = await refresh();
+  return tokens.access_token;
+}
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const useAuth = options.auth !== false && path !== "/auth/refresh";
   let response = await raw(path, options, useAuth ? accessToken : null);

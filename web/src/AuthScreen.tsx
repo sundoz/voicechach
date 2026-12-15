@@ -51,8 +51,9 @@ export function AuthScreen({
         <Health apiReady={apiReady} />
         <ol className="next">
           <li>Вход и профиль</li>
-          <li className="now">Сейчас — текстовые каналы</li>
-          <li>Потом — события по WebSocket</li>
+          <li>Текстовые каналы</li>
+          <li className="now">Сейчас — события по WebSocket</li>
+          <li>Потом — Redis и несколько инстансов</li>
           <li>Затем — голос</li>
         </ol>
       </aside>

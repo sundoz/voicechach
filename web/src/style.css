@@ -255,6 +255,13 @@ input:focus {
   font-size: 1.6rem;
 }
 
+.live-line {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  min-height: 1.1em;
+}
+
 .col-scroll {
   overflow: auto;
   flex: 1;
