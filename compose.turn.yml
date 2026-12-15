@@ -1,0 +1,42 @@
+# Локальная проверка TURN. Подключать поверх compose.voice.yml.
+services:
+  livekit:
+    command: ["--node-ip", "172.29.84.2", "--udp-port", "7882", "--bind", "0.0.0.0"]
+    networks:
+      media:
+        ipv4_address: 172.29.84.2
+  coturn:
+    image: coturn/coturn:4.8.0
+    networks:
+      media:
+        ipv4_address: 172.29.84.3
+    ports:
+      - "127.0.0.1:3478:3478/udp"
+      - "127.0.0.1:3478:3478/tcp"
+    command:
+      - -n
+      - --log-file=stdout
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --no-tcp-relay
+      - --realm=voicechach.local
+      - --listening-ip=172.29.84.3
+      - --relay-ip=172.29.84.3
+      - --denied-peer-ip=0.0.0.0-255.255.255.255
+      - --allowed-peer-ip=172.29.84.2
+      - --user-quota=8
+      - --total-quota=100
+      - --use-auth-secret
+      - --static-auth-secret=local-turn-only-change-me-0123456789abcdef
+  server:
+    environment:
+      APP__VOICE__TURN__URLS: "turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp"
+      APP__VOICE__TURN__SECRET: local-turn-only-change-me-0123456789abcdef
+      APP__VOICE__TURN__RELAY_ONLY: "true"
+networks:
+  media:
+    ipam:
+      config:
+        - subnet: 172.29.84.0/28

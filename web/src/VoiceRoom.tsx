@@ -77,7 +77,14 @@ export function VoiceRoom({ channelId }: { channelId: string }) {
             setJoined(false);
           }
         });
-      await client.connect(ticket.url, ticket.token);
+      const turn = ticket.turn;
+      const options: { rtcConfig: RTCConfiguration } | undefined = turn ? {
+        rtcConfig: {
+          iceServers: [{ urls: turn.urls, username: turn.username, credential: turn.credential }],
+          iceTransportPolicy: turn.relay_only ? "relay" : "all",
+        },
+      } : undefined;
+      await client.connect(ticket.url, ticket.token, options);
       if (disposed) { await client.disconnect(); return; }
       refresh();
       setBlocked(!client.canPlaybackAudio);

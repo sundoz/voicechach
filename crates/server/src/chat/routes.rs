@@ -516,9 +516,37 @@ pub(crate) struct ApiDoc;
 
 #[derive(serde::Serialize, ToSchema)]
 struct VoiceTicket {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<TurnAccess>,
     can_speak: bool,
     url: String,
     token: String,
+}
+
+#[derive(serde::Serialize, ToSchema)]
+struct TurnAccess {
+    urls: Vec<String>,
+    username: String,
+    credential: String,
+    relay_only: bool,
+}
+
+// coturn REST API: Unix expiry + user id, signed with the shared secret.
+// Allow ICE restarts beyond the 120-second LiveKit admission window.
+fn turn_access(turn: &crate::config::TurnSettings, user: Uuid, now: i64) -> TurnAccess {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let username = format!("{}:{user}", now + 3600);
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(turn.secret.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(username.as_bytes());
+    TurnAccess {
+        urls: turn.urls.clone(),
+        username,
+        credential: STANDARD.encode(mac.finalize().into_bytes()),
+        relay_only: turn.relay_only,
+    }
 }
 
 #[utoipa::path(
@@ -538,7 +566,7 @@ async fn join_voice(
     State(state): State<AppState>,
     user: AuthUser,
     Path(channel_id): Path<Uuid>,
-) -> AppResult<Json<VoiceTicket>> {
+) -> AppResult<impl axum::response::IntoResponse> {
     use crate::error::AppError;
     let (channel, access) = service::readable_channel(&state.db, user.id, channel_id).await?;
     if channel.kind != "voice" {
@@ -569,9 +597,41 @@ async fn join_voice(
         &jsonwebtoken::EncodingKey::from_secret(voice.api_secret.as_bytes()),
     )
     .map_err(anyhow::Error::from)?;
-    Ok(Json(VoiceTicket {
-        can_speak,
-        url: voice.url.clone(),
-        token,
-    }))
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(VoiceTicket {
+            turn: voice
+                .turn
+                .as_ref()
+                .map(|turn| turn_access(turn, user.id, now)),
+            can_speak,
+            url: voice.url.clone(),
+            token,
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_rest_credentials_verify_for_the_issued_username() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use hmac::{Hmac, KeyInit, Mac};
+
+        let turn = crate::config::TurnSettings {
+            urls: vec!["turn:localhost:3478".into()],
+            secret: "local-turn-only-change-me-0123456789abcdef".into(),
+            relay_only: true,
+        };
+        let access = turn_access(&turn, Uuid::nil(), 1_700_000_000);
+        assert_eq!(access.username, format!("1700003600:{}", Uuid::nil()));
+        let signature = STANDARD.decode(&access.credential).unwrap();
+        let mut verifier = Hmac::<sha1::Sha1>::new_from_slice(turn.secret.as_bytes()).unwrap();
+        verifier.update(access.username.as_bytes());
+        verifier.verify_slice(&signature).unwrap();
+        assert!(access.relay_only);
+        assert_eq!(access.urls, turn.urls);
+    }
 }

@@ -509,10 +509,17 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
     let secret = "test-only-livekit-secret-0123456789";
     settings.voice = Some(server::config::VoiceSettings {
         url: "ws://localhost:7880".into(),
+        turn: None,
         api_key: "testkey".into(),
         api_secret: secret.into(),
     });
-    let app = common::app_with(pool.clone(), settings).await;
+    let app = common::app_with(pool.clone(), settings.clone()).await;
+    settings.voice.as_mut().unwrap().turn = Some(server::config::TurnSettings {
+        urls: vec!["turn:localhost:3478".into()],
+        secret: "test-only-turn-secret-0123456789abcdef".into(),
+        relay_only: true,
+    });
+    let relay = common::app_with(pool.clone(), settings).await;
     let alice = register(&app, "alice").await;
     let owner = token(&alice);
     let bob = token(&register(&app, "bob").await);
@@ -567,7 +574,9 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
         .unwrap()
         .claims
     };
-    let ticket = claims(authed(&app, "POST", &endpoint, None, &owner).await);
+    let response = authed(&app, "POST", &endpoint, None, &owner).await;
+    assert!(response.body.get("turn").is_none());
+    let ticket = claims(response);
     assert_eq!(ticket["iss"], "testkey");
     assert_eq!(ticket["sub"], user_id(&alice));
     assert_eq!(
@@ -591,7 +600,14 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let listener = claims(authed(&app, "POST", &endpoint, None, &bob).await);
+    let response = authed(&relay, "POST", &endpoint, None, &bob).await;
+    let turn = &response.body["turn"];
+    assert_eq!(turn["relay_only"], true);
+    assert_eq!(turn["urls"], json!(["turn:localhost:3478"]));
+    assert!(turn["credential"].is_string());
+    assert!(turn.get("secret").is_none());
+    let listener = claims(response);
+    assert_ne!(listener["sub"], ticket["sub"]);
     assert_eq!(listener["video"]["canPublish"], false);
     assert_eq!(listener["video"]["canPublishSources"], json!([]));
     assert_eq!(listener["video"]["canSubscribe"], true);
