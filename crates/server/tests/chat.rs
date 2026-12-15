@@ -5,7 +5,9 @@ mod common;
 use axum::http::StatusCode;
 use common::{register, send};
 use serde_json::{Value, json};
-use server::chat::{EVERYONE_PERMISSIONS, MANAGE_CHANNELS, VIEW_CHANNEL};
+use server::chat::{
+    EVERYONE_PERMISSIONS, MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL,
+};
 use sqlx::PgPool;
 
 fn token(res: &common::Response) -> String {
@@ -385,6 +387,96 @@ async fn permissions_follow_roles_and_invites(pool: PgPool) {
         "{}",
         anonymous.body
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn moderator_cannot_strip_a_stronger_role(pool: PgPool) {
+    let app = common::app(pool);
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+    let alice_token = token(&alice);
+    let bob_token = token(&bob);
+    let bob_id = user_id(&bob);
+
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name": "Круг"})),
+        &alice_token,
+    )
+    .await;
+    let guild_id = guild.body["id"].as_str().unwrap();
+    let invite = guild.body["invite_code"].as_str().unwrap();
+    authed(
+        &app,
+        "POST",
+        "/guilds/join",
+        Some(json!({"invite_code": invite})),
+        &bob_token,
+    )
+    .await;
+
+    let admin = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/roles"),
+        Some(json!({"name": "админы", "permissions": MANAGE_GUILD})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(admin.status, StatusCode::CREATED, "{}", admin.body);
+    let admin_id = admin.body["id"].as_str().unwrap();
+
+    let mods = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/roles"),
+        Some(json!({"name": "моды", "permissions": MANAGE_ROLES})),
+        &alice_token,
+    )
+    .await;
+    let mods_id = mods.body["id"].as_str().unwrap();
+    let assigned = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/members/{bob_id}/roles"),
+        Some(json!({"role_id": mods_id})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(assigned.status, StatusCode::NO_CONTENT, "{}", assigned.body);
+
+    let stripped = authed(
+        &app,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{admin_id}"),
+        Some(json!({"permissions": 0})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(stripped.status, StatusCode::FORBIDDEN, "{}", stripped.body);
+
+    let narrowed = authed(
+        &app,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{admin_id}"),
+        Some(json!({"permissions": MANAGE_ROLES})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(narrowed.status, StatusCode::FORBIDDEN, "{}", narrowed.body);
+
+    let owner = authed(
+        &app,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{admin_id}"),
+        Some(json!({"permissions": 0})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
+    assert_eq!(owner.body["permissions"], 0);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -61,6 +61,21 @@ async fn register_validates_input(pool: PgPool) {
     assert!(details["username"].is_array());
     assert!(details["email"].is_array());
     assert!(details["password"].is_array());
+    let params = &details["password"][0]["params"];
+    assert!(params.get("value").is_none());
+    assert!(!res.body.to_string().contains("short"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn refresh_validation_hides_the_token(pool: PgPool) {
+    let app = common::app(pool);
+    let token = "x".repeat(200);
+    let res = post(&app, "/auth/refresh", json!({ "refresh_token": token })).await;
+
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let params = &res.body["error"]["details"]["refresh_token"][0]["params"];
+    assert!(params.get("value").is_none());
+    assert!(!res.body.to_string().contains(&token));
 }
 
 #[sqlx::test(migrations = "../../migrations")]

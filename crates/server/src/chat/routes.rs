@@ -291,7 +291,7 @@ async fn create_role(
     responses(
         (status = 200, description = "Role updated", body = Role),
         (status = 401, description = "Missing or invalid token"),
-        (status = 403, description = "Missing MANAGE_ROLES or a bit the actor does not hold"),
+        (status = 403, description = "Missing MANAGE_ROLES, a bit the actor does not hold, or the role is already stronger"),
         (status = 404, description = "Role not found, or not a member")
     )
 )]
