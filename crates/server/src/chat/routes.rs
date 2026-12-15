@@ -376,7 +376,8 @@ async fn list_messages(
         (status = 400, description = "Voice channel, empty content, or unknown reply_to"),
         (status = 401, description = "Missing or invalid token"),
         (status = 403, description = "Missing SEND_MESSAGES"),
-        (status = 404, description = "Channel not found, or not a member")
+        (status = 404, description = "Channel not found, or not a member"),
+        (status = 429, description = "Too many messages")
     )
 )]
 async fn create_message(
@@ -385,12 +386,14 @@ async fn create_message(
     Path(channel_id): Path<Uuid>,
     ValidJson(body): ValidJson<CreateMessage>,
 ) -> AppResult<(StatusCode, Json<Message>)> {
+    state.gateway.allow_messages(user.id).await?;
     let message =
         service::create_message(&state.db, user.id, channel_id, &body.content, body.reply_to)
             .await?;
     state
         .gateway
-        .publish(Dispatch::MessageCreate(message.clone()));
+        .publish(Dispatch::MessageCreate(message.clone()))
+        .await;
     Ok((StatusCode::CREATED, Json(message)))
 }
 
@@ -421,7 +424,8 @@ async fn update_message(
         service::update_message(&state.db, user.id, channel_id, message_id, &body.content).await?;
     state
         .gateway
-        .publish(Dispatch::MessageUpdate(message.clone()));
+        .publish(Dispatch::MessageUpdate(message.clone()))
+        .await;
     Ok(Json(message))
 }
 
@@ -447,10 +451,13 @@ async fn delete_message(
     Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
     service::delete_message(&state.db, user.id, channel_id, message_id).await?;
-    state.gateway.publish(Dispatch::MessageDelete {
-        id: message_id,
-        channel_id,
-    });
+    state
+        .gateway
+        .publish(Dispatch::MessageDelete {
+            id: message_id,
+            channel_id,
+        })
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

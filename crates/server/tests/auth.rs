@@ -11,7 +11,7 @@ use sqlx::PgPool;
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn register_returns_user_and_tokens(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let res = register(&app, "alice").await;
 
     assert_eq!(res.body["user"]["username"], "alice");
@@ -24,7 +24,7 @@ async fn register_returns_user_and_tokens(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn username_and_email_are_unique_case_insensitive(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     register(&app, "alice").await;
 
     let res = post(
@@ -48,7 +48,7 @@ async fn username_and_email_are_unique_case_insensitive(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn register_validates_input(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let res = post(
         &app,
         "/auth/register",
@@ -68,7 +68,7 @@ async fn register_validates_input(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn refresh_validation_hides_the_token(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let token = "x".repeat(200);
     let res = post(&app, "/auth/refresh", json!({ "refresh_token": token })).await;
 
@@ -80,7 +80,7 @@ async fn refresh_validation_hides_the_token(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn malformed_json_is_bad_request(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let res = post(&app, "/auth/register", json!({ "username": "alice" })).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     assert_eq!(res.body["error"]["code"], "bad_request");
@@ -88,7 +88,7 @@ async fn malformed_json_is_bad_request(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn login_by_username_or_email(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     register(&app, "alice").await;
 
     for login in ["alice", "Alice", "ALICE@example.com"] {
@@ -105,7 +105,7 @@ async fn login_by_username_or_email(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn login_failures_are_indistinguishable(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     register(&app, "alice").await;
 
     let wrong_password = post(
@@ -128,7 +128,7 @@ async fn login_failures_are_indistinguishable(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn me_requires_valid_token(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let reg = register(&app, "alice").await;
     let token = reg.body["access_token"].as_str().unwrap();
 
@@ -145,7 +145,7 @@ async fn me_requires_valid_token(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn refresh_rotates_token(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let reg = register(&app, "alice").await;
     let old = reg.body["refresh_token"].as_str().unwrap();
 
@@ -161,7 +161,7 @@ async fn refresh_rotates_token(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn refresh_token_reuse_revokes_whole_family(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let reg = register(&app, "alice").await;
     let stolen = reg.body["refresh_token"].as_str().unwrap();
 
@@ -180,7 +180,7 @@ async fn refresh_token_reuse_revokes_whole_family(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn logout_revokes_refresh_token(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let reg = register(&app, "alice").await;
     let token = reg.body["refresh_token"].as_str().unwrap();
 
@@ -193,7 +193,7 @@ async fn logout_revokes_refresh_token(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn sessions_on_different_devices_are_independent(pool: PgPool) {
-    let app = common::app(pool);
+    let app = common::app(pool).await;
     let phone = register(&app, "alice").await;
     let laptop = post(
         &app,

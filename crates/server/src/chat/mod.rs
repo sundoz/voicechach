@@ -9,7 +9,7 @@ mod routes;
 mod service;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -81,7 +81,7 @@ pub struct Role {
 }
 
 /// Сообщение, которое ещё не удалено. Удалённые в выдачу не попадают.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Message {
     pub id: Uuid,
     pub channel_id: Uuid,

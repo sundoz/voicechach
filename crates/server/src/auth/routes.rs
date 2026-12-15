@@ -73,6 +73,7 @@ async fn register(
     headers: HeaderMap,
     ValidJson(req): ValidJson<RegisterRequest>,
 ) -> AppResult<(StatusCode, Json<AuthResponse>)> {
+    state.gateway.allow_auth(&req.username).await?;
     let input = Register {
         username: req.username,
         email: req.email,
@@ -87,6 +88,7 @@ async fn login(
     headers: HeaderMap,
     ValidJson(req): ValidJson<LoginRequest>,
 ) -> AppResult<Json<AuthResponse>> {
+    state.gateway.allow_auth(&req.login).await?;
     let (user, tokens) =
         service::login(&state, &req.login, req.password, user_agent(&headers)).await?;
     Ok(Json(AuthResponse { user, tokens }))

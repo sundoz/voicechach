@@ -321,6 +321,7 @@ export function explain(error: unknown): string {
     unauthorized: "неверный логин или пароль",
     "session expired": "сессия истекла",
     forbidden: "недостаточно прав",
+    "too many requests": "слишком часто, подождите",
     "not found": "не найдено",
     "validation failed": "проверьте поля формы",
     "content must be 1..=2000 characters": "сообщение: от 1 до 2000 символов",

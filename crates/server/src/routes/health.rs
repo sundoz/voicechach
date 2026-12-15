@@ -27,12 +27,17 @@ async fn live() -> Json<Health> {
     })
 }
 
-/// Readiness: готовы принимать трафик (БД доступна).
+/// Readiness: готовы принимать трафик (БД и Redis доступны).
 async fn ready(State(state): State<AppState>) -> AppResult<Json<Health>> {
     sqlx::query("SELECT 1")
         .execute(&state.db)
         .await
         .map_err(|e| AppError::Unavailable(format!("database: {e}")))?;
+    state
+        .gateway
+        .ping()
+        .await
+        .map_err(|e| AppError::Unavailable(format!("redis: {e}")))?;
 
     Ok(Json(Health {
         status: "ready",

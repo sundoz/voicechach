@@ -52,8 +52,8 @@ export function AuthScreen({
         <ol className="next">
           <li>Вход и профиль</li>
           <li>Текстовые каналы</li>
-          <li className="now">Сейчас — события по WebSocket</li>
-          <li>Потом — Redis и несколько инстансов</li>
+          <li>События по WebSocket</li>
+          <li className="now">Сейчас — Redis между инстансами</li>
           <li>Затем — голос</li>
         </ol>
       </aside>

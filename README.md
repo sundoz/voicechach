@@ -50,7 +50,9 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | PATCH, DELETE | `/channels/{channel_id}/messages/{message_id}` | правка автором, удаление автором или с `MANAGE_MESSAGES` |
 | GET | `/openapi.json` | OpenAPI этой части API |
 | GET | `/ws` | WebSocket: первым кадром `identify`, дальше подписка на канал |
-| GET | `/health/live`, `/health/ready` | проверки для оркестратора |
+| GET | `/health/live`, `/health/ready` | проверки для оркестратора: live — процесс, ready — Postgres и Redis |
+
+События и presence идут через Redis (`APP__REDIS__URL`, префикс ключей `APP__REDIS__KEY_PREFIX`). Регистрация, вход и новые сообщения ограничены token bucket: ответ `429` с кодом `rate_limited`. Короткий прогон: `k6 run load/messages.js`.
 
 ## Структура
 
@@ -69,7 +71,8 @@ crates/server/        HTTP API
     auth/             пароли, JWT, refresh-сессии, экстрактор AuthUser
     users/            модель пользователя, репозиторий, /users/@me
     chat/             гильдии, роли, каналы, сообщения
-    gateway/          WebSocket: события, «печатает…», presence
+    gateway/          WebSocket и Redis: события, «печатает…», presence, лимиты
+load/                 k6: отправка сообщений
     openapi.rs        GET /openapi.json
     routes/           сборка роутера, health
   tests/              интеграционные тесты
