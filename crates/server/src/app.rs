@@ -3,8 +3,8 @@ use std::time::Duration;
 use axum::{
     Router,
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    routing::get,
 };
-use tower::ServiceBuilder;
 use tower_http::{
     cors::CorsLayer,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
@@ -12,7 +12,7 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::{config::ServerSettings, routes, state::AppState};
+use crate::{config::ServerSettings, gateway, routes, state::AppState};
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
@@ -29,8 +29,17 @@ pub fn router(state: AppState, settings: &ServerSettings) -> Router {
         .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
 
+    // Таймаут только у обычных запросов. Сокет живёт дольше request_timeout_secs,
+    // и слой на всём роутере оборвал бы его вместе с ответом на upgrade.
+    let api = routes::router().layer(TimeoutLayer::with_status_code(
+        StatusCode::REQUEST_TIMEOUT,
+        Duration::from_secs(settings.request_timeout_secs),
+    ));
+
     // Порядок: запрос проходит слои сверху вниз, ответ — снизу вверх.
-    let middleware = ServiceBuilder::new()
+    Router::new()
+        .merge(api)
+        .route("/ws", get(gateway::connect))
         .layer(SetRequestIdLayer::new(REQUEST_ID, MakeRequestUuid))
         .layer(
             TraceLayer::new_for_http().make_span_with(|req: &axum::extract::Request| {
@@ -48,13 +57,8 @@ pub fn router(state: AppState, settings: &ServerSettings) -> Router {
             }),
         )
         .layer(PropagateRequestIdLayer::new(REQUEST_ID))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(settings.request_timeout_secs),
-        ))
-        .layer(cors);
-
-    routes::router().layer(middleware).with_state(state)
+        .layer(cors)
+        .with_state(state)
 }
 
 /// Ждёт Ctrl+C или SIGTERM (его шлют Docker/Kubernetes при остановке).

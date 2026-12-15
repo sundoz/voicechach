@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Context;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
-use crate::{auth::jwt::Jwt, config::Settings};
+use crate::{auth::jwt::Jwt, config::Settings, gateway::Hub};
 
 /// Общее состояние, доступное всем хендлерам через `State<AppState>`.
 /// Клонируется на каждый запрос, поэтому внутри только дешёвые
@@ -13,6 +13,8 @@ pub struct AppState {
     pub db: PgPool,
     pub jwt: Arc<Jwt>,
     pub refresh_ttl: chrono::Duration,
+    /// События одного процесса. Между инстансами их разнесёт Redis на этапе 4.
+    pub gateway: Hub,
 }
 
 impl AppState {
@@ -38,6 +40,7 @@ impl AppState {
                 chrono::Duration::seconds(auth.access_token_ttl_secs),
             )?),
             refresh_ttl: chrono::Duration::days(auth.refresh_token_ttl_days),
+            gateway: Hub::new(),
         })
     }
 
