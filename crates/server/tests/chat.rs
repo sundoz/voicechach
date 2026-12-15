@@ -499,3 +499,100 @@ async fn openapi_lists_the_chat(pool: PgPool) {
     }
     assert!(res.body["components"]["securitySchemes"]["bearer"].is_object());
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
+    use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+    let mut settings = common::test_settings();
+    settings.voice = None;
+    let disabled = common::app_with(pool.clone(), settings.clone()).await;
+    let secret = "test-only-livekit-secret-0123456789";
+    settings.voice = Some(server::config::VoiceSettings {
+        url: "ws://localhost:7880".into(),
+        api_key: "testkey".into(),
+        api_secret: secret.into(),
+    });
+    let app = common::app_with(pool.clone(), settings).await;
+    let alice = register(&app, "alice").await;
+    let owner = token(&alice);
+    let bob = token(&register(&app, "bob").await);
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name":"room"})),
+        &owner,
+    )
+    .await;
+    let id = guild.body["id"].as_str().unwrap();
+    let path = format!("/guilds/{id}/channels");
+    let channels = authed(&app, "GET", &path, None, &owner).await;
+    let text = channels.body[0]["id"].as_str().unwrap();
+    let wrong = authed(
+        &app,
+        "POST",
+        &format!("/channels/{text}/voice"),
+        None,
+        &owner,
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let voice = authed(
+        &app,
+        "POST",
+        &path,
+        Some(json!({"name":"call","kind":"voice"})),
+        &owner,
+    )
+    .await;
+    let room = voice.body["id"].as_str().unwrap();
+    let endpoint = format!("/channels/{room}/voice");
+    assert_eq!(
+        authed(&disabled, "POST", &endpoint, None, &owner)
+            .await
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        authed(&app, "POST", &endpoint, None, &bob).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let claims = |res: common::Response| {
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        decode::<Value>(
+            res.body["token"].as_str().unwrap(),
+            &DecodingKey::from_secret(secret.as_bytes()),
+            &Validation::new(Algorithm::HS256),
+        )
+        .unwrap()
+        .claims
+    };
+    let ticket = claims(authed(&app, "POST", &endpoint, None, &owner).await);
+    assert_eq!(ticket["iss"], "testkey");
+    assert_eq!(ticket["sub"], user_id(&alice));
+    assert_eq!(
+        ticket["exp"].as_i64().unwrap() - ticket["iat"].as_i64().unwrap(),
+        120
+    );
+    assert_eq!(ticket["video"]["room"], room);
+    assert_eq!(ticket["video"]["canPublishSources"], json!(["microphone"]));
+    let join = authed(
+        &app,
+        "POST",
+        "/guilds/join",
+        Some(json!({"invite_code":guild.body["invite_code"]})),
+        &bob,
+    )
+    .await;
+    assert!(join.status.is_success());
+    sqlx::query("UPDATE roles SET permissions = $1 WHERE guild_id = $2")
+        .bind(VIEW_CHANNEL)
+        .bind(id.parse::<uuid::Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let listener = claims(authed(&app, "POST", &endpoint, None, &bob).await);
+    assert_eq!(listener["video"]["canPublish"], false);
+    assert_eq!(listener["video"]["canPublishSources"], json!([]));
+    assert_eq!(listener["video"]["canSubscribe"], true);
+}

@@ -35,6 +35,7 @@ pub(crate) fn guild_router() -> Router<AppState> {
 
 pub(crate) fn channel_router() -> Router<AppState> {
     Router::new()
+        .route("/{channel_id}/voice", post(join_voice))
         .route(
             "/{channel_id}/messages",
             get(list_messages).post(create_message),
@@ -500,6 +501,7 @@ impl utoipa::Modify for SecurityAddon {
         assign_role,
         list_messages,
         create_message,
+        join_voice,
         update_message,
         delete_message
     ),
@@ -511,3 +513,65 @@ impl utoipa::Modify for SecurityAddon {
     modifiers(&SecurityAddon)
 )]
 pub(crate) struct ApiDoc;
+
+#[derive(serde::Serialize, ToSchema)]
+struct VoiceTicket {
+    can_speak: bool,
+    url: String,
+    token: String,
+}
+
+#[utoipa::path(
+    post, path = "/channels/{channel_id}/voice", tag = "channels",
+    params(("channel_id" = Uuid, Path, description = "Voice channel id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "LiveKit room ticket", body = VoiceTicket),
+        (status = 400, description = "Not a voice channel"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Unknown channel or not a member"),
+        (status = 503, description = "Voice disabled")
+    )
+)]
+async fn join_voice(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+) -> AppResult<Json<VoiceTicket>> {
+    use crate::error::AppError;
+    let (channel, access) = service::readable_channel(&state.db, user.id, channel_id).await?;
+    if channel.kind != "voice" {
+        return Err(AppError::BadRequest("voice channel required".into()));
+    }
+    let voice = state
+        .voice
+        .as_ref()
+        .ok_or_else(|| AppError::Unavailable("voice disabled".into()))?;
+    let account = crate::users::repo::find_by_id(&state.db, user.id)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let now = chrono::Utc::now().timestamp();
+    let can_speak = access.allows(super::SEND_MESSAGES);
+    let claims = serde_json::json!({
+        "iss": voice.api_key, "sub": user.id, "name": account.username,
+        "iat": now, "exp": now + 120,
+        "video": {
+            "roomJoin": true, "room": channel.id,
+            "canPublish": can_speak,
+            "canPublishSources": if can_speak { vec!["microphone"] } else { vec![] },
+            "canSubscribe": true, "canPublishData": false
+        }
+    });
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(voice.api_secret.as_bytes()),
+    )
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(VoiceTicket {
+        can_speak,
+        url: voice.url.clone(),
+        token,
+    }))
+}

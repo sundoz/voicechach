@@ -15,6 +15,7 @@ pub struct AppState {
     pub refresh_ttl: chrono::Duration,
     /// События и presence. Несколько процессов делят один Redis.
     pub gateway: Hub,
+    pub voice: Option<Arc<crate::config::VoiceSettings>>,
 }
 
 impl AppState {
@@ -33,8 +34,18 @@ impl AppState {
     /// к свежей временной базе.
     pub async fn with_pool(db: PgPool, settings: &Settings) -> anyhow::Result<Self> {
         let auth = &settings.auth;
+        if let Some(v) = &settings.voice {
+            anyhow::ensure!(
+                (v.url.starts_with("ws://") || v.url.starts_with("wss://"))
+                    && !v.api_key.is_empty()
+                    && v.api_secret.len() >= 32
+                    && v.api_secret != auth.jwt_secret,
+                "voice requires a WebSocket URL, API key and distinct secret of at least 32 bytes"
+            );
+        }
         Ok(Self {
             db,
+            voice: settings.voice.clone().map(Arc::new),
             jwt: Arc::new(Jwt::new(
                 &auth.jwt_secret,
                 chrono::Duration::seconds(auth.access_token_ttl_secs),
