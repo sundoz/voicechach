@@ -103,8 +103,8 @@ pub async fn run(socket: WebSocket, state: AppState) {
                 tracing::debug!(user_id = %user.id, "websocket idle timeout");
                 break;
             }
-            id = call.ended() => {
-                if !send_json(&mut sink, &json!({"op":"voice_ended","id":id})).await {
+            event = call.next_event() => {
+                if !send_json(&mut sink, &event).await {
                     break;
                 }
             }
@@ -197,7 +197,7 @@ where
             channel_id,
             sdp,
         } => {
-            let result = call.offer(state, user.id, channel_id, id, sdp).await;
+            let result = call.offer(state, user, channel_id, id, sdp).await;
             send_json(sink, &result).await
         }
         ClientFrame::VoiceLeave { id } => {

@@ -3,22 +3,22 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     net::UnixStream,
     time::timeout,
 };
 use uuid::Uuid;
 
-use crate::{chat, error::AppError, state::AppState};
+use crate::{chat, error::AppError, state::AppState, users::User};
 
 #[derive(Default)]
-pub(super) struct Call(Option<(Uuid, UnixStream)>);
+pub(super) struct Call(Option<(Uuid, Lines<BufReader<UnixStream>>)>);
 
 impl Call {
     pub async fn offer(
         &mut self,
         state: &AppState,
-        user: Uuid,
+        user: &User,
         channel: Uuid,
         id: Uuid,
         sdp: String,
@@ -41,7 +41,7 @@ impl Call {
     async fn connect(
         &mut self,
         state: &AppState,
-        user: Uuid,
+        user: &User,
         channel: Uuid,
         id: Uuid,
         sdp: String,
@@ -53,12 +53,12 @@ impl Call {
         if self.0.is_some() || sdp.len() > 24 * 1024 {
             return Err(AppError::BadRequest("invalid offer".into()));
         }
-        let (channel, access) = chat::readable_channel(&state.db, user, channel).await?;
+        let (channel, access) = chat::readable_channel(&state.db, user.id, channel).await?;
         if channel.kind != "voice" {
             return Err(AppError::BadRequest("voice channel required".into()));
         }
         let request = json!({
-            "channel_id":channel.id, "user_id":user,
+            "channel_id":channel.id, "user_id":user.id,"username":user.username,
             "can_speak":access.allows(chat::SEND_MESSAGES), "sdp":sdp
         })
         .to_string();
@@ -75,7 +75,7 @@ impl Call {
         let (stream, answer) = timeout(Duration::from_secs(4), exchange)
             .await
             .map_err(|_| AppError::Unavailable("SFU timeout".into()))??;
-        self.0 = Some((id, stream));
+        self.0 = Some((id, BufReader::new(stream).lines()));
         Ok((answer, access.allows(chat::SEND_MESSAGES)))
     }
 
@@ -85,13 +85,18 @@ impl Call {
         }
     }
 
-    pub async fn ended(&mut self) -> Uuid {
+    // next_line retains partial frames when another select! branch wins.
+    pub async fn next_event(&mut self) -> Value {
         let Some((id, stream)) = &mut self.0 else {
             return std::future::pending().await;
         };
-        let _ = stream.read_u8().await;
         let id = *id;
+        if let Ok(Some(line)) = stream.next_line().await
+            && let Ok(members) = serde_json::from_str::<Vec<Value>>(&line)
+        {
+            return json!({"op":"voice_members","id":id,"members":members});
+        }
         self.0 = None;
-        id
+        json!({"op":"voice_ended","id":id})
     }
 }

@@ -1,0 +1,24 @@
+# Native SFU behind Docker NAT. The host runs the Rust API and the clients.
+services:
+  voice:
+    image: debian:trixie-slim
+    user: "${SFU_UID:-1000}:${SFU_GID:-1000}"
+    entrypoint: ["/usr/local/bin/voice"]
+    environment:
+      APP__SFU_SOCKET: /run/voice/control.sock
+      VOICE_IP: 172.29.84.2
+    volumes:
+      - ./target/debug/voice:/usr/local/bin/voice:ro
+      - ${SFU_DIR:?Set SFU_DIR to a private directory}:/run/voice
+    networks:
+      media:
+        ipv4_address: 172.29.84.2
+  coturn:
+    extends:
+      file: compose.turn.yml
+      service: coturn
+networks:
+  media:
+    ipam:
+      config:
+        - subnet: 172.29.84.0/28

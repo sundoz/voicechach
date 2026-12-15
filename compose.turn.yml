@@ -29,11 +29,11 @@ services:
       - --user-quota=8
       - --total-quota=100
       - --use-auth-secret
-      - --static-auth-secret=local-turn-only-change-me-0123456789abcdef
+      - --static-auth-secret=${LOCAL_TURN_SECRET:-local-turn-only-change-me-0123456789abcdef}
   server:
     environment:
       APP__VOICE__TURN__URLS: "turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp"
-      APP__VOICE__TURN__SECRET: local-turn-only-change-me-0123456789abcdef
+      APP__VOICE__TURN__SECRET: ${LOCAL_TURN_SECRET:-local-turn-only-change-me-0123456789abcdef}
       APP__VOICE__TURN__RELAY_ONLY: "true"
 networks:
   media:

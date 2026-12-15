@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import type { Gateway } from "./gateway";
+import { sfuIce } from "./api";
+import type { Gateway, VoiceMember } from "./gateway";
 
 type Props = { channelId: string; gateway: RefObject<Gateway | null> };
 
 export function SfuRoom({ channelId, gateway }: Props) {
   const sender = useRef<RTCRtpSender | null>(null);
   const output = useRef<HTMLDivElement>(null);
+  const [members, setMembers] = useState<VoiceMember[]>([]);
   const [joined, setJoined] = useState(false);
   const [connected, setConnected] = useState(false);
   const [canSpeak, setCanSpeak] = useState(false);
@@ -18,7 +20,7 @@ export function SfuRoom({ channelId, gateway }: Props) {
   useEffect(() => {
     if (!joined) return;
     const container = output.current!;
-    const pc = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
+    let peer: RTCPeerConnection | undefined;
     let leave: (() => void) | undefined;
     let disposed = false;
     function fail() {
@@ -27,46 +29,58 @@ export function SfuRoom({ channelId, gateway }: Props) {
       setJoined(false);
     }
     const timer = window.setTimeout(fail, 20000);
-    pc.onconnectionstatechange = () => {
+    async function connect() {
+      const config = await sfuIce(channelId);
       if (disposed) return;
-      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") fail();
-      if (pc.connectionState === "connected") {
-        clearTimeout(timer);
-        setConnected(true);
+      const pc = new RTCPeerConnection({ ...config, bundlePolicy: "max-bundle" });
+      peer = pc;
+      pc.onconnectionstatechange = () => {
+        if (disposed) return;
+        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") fail();
+        if (pc.connectionState === "connected") {
+          clearTimeout(timer);
+          setConnected(true);
+        }
+      };
+      pc.ontrack = ({ track }) => {
+        if (disposed) return;
+        const audio = document.createElement("audio");
+        audio.srcObject = new MediaStream([track]);
+        audio.muted = container.dataset.deaf === "true";
+        container.append(audio);
+        void audio.play().catch(() => { if (!disposed) setBlocked(true); });
+      };
+      // One outgoing microphone and a fixed receiver for each other seat.
+      sender.current = pc.addTransceiver("audio", { direction: "sendonly" }).sender;
+      for (let i = 0; i < 3; i++) pc.addTransceiver("audio", { direction: "recvonly" });
+      function submit() {
+        if (disposed || leave || pc.iceGatheringState !== "complete") return;
+        const sdp = pc.localDescription?.sdp;
+        if (!sdp || !gateway.current) return fail();
+        try {
+          leave = gateway.current.offer(channelId, sdp, answer => {
+            if (disposed) return;
+            if (!answer) return fail();
+            if ("members" in answer) {
+              setMembers(answer.members);
+              return;
+            }
+            setCanSpeak(answer.canSpeak);
+            void pc.setRemoteDescription({ type: "answer", sdp: answer.sdp }).catch(fail);
+          });
+        } catch { fail(); }
       }
-    };
-    pc.ontrack = ({ track }) => {
-      if (disposed) return;
-      const audio = document.createElement("audio");
-      audio.srcObject = new MediaStream([track]);
-      audio.muted = container.dataset.deaf === "true";
-      container.append(audio);
-      void audio.play().catch(() => { if (!disposed) setBlocked(true); });
-    };
-    // One outgoing microphone and a fixed receiver for each other seat.
-    sender.current = pc.addTransceiver("audio", { direction: "sendonly" }).sender;
-    for (let i = 0; i < 3; i++) pc.addTransceiver("audio", { direction: "recvonly" });
-    function submit() {
-      if (disposed || leave || pc.iceGatheringState !== "complete") return;
-      const sdp = pc.localDescription?.sdp;
-      if (!sdp || !gateway.current) return fail();
-      try {
-        leave = gateway.current.offer(channelId, sdp, answer => {
-          if (disposed) return;
-          if (!answer) return fail();
-          setCanSpeak(answer.canSpeak);
-          void pc.setRemoteDescription({ type: "answer", sdp: answer.sdp }).catch(fail);
-        });
-      } catch { fail(); }
+      pc.onicegatheringstatechange = submit;
+      void pc.setLocalDescription().then(submit).catch(fail);
     }
-    pc.onicegatheringstatechange = submit;
-    void pc.setLocalDescription().then(submit).catch(fail);
+    void connect().catch(fail);
     return () => {
       disposed = true;
       clearTimeout(timer);
       sender.current?.track?.stop();
       sender.current = null;
-      pc.close();
+      peer?.close();
+      setMembers([]);
       leave?.();
       for (const audio of container.querySelectorAll("audio")) audio.srcObject = null;
       container.replaceChildren();
@@ -105,7 +119,12 @@ export function SfuRoom({ channelId, gateway }: Props) {
 
   return <section className="voice">
     <div ref={output} data-deaf={deaf} />
-    <p className="hint">Экспериментальный звонок · до 4 участников</p>
+    <p className="hint">{connected ? `В канале · ${members.length} из 4` : "Голосовой канал · до 4 участников"}</p>
+    {members.map(member => (
+      <p key={member.user_id} className={member.speaking ? "speaking" : ""}>
+        {member.username}{member.speaking && " · говорит"}
+      </p>
+    ))}
     {!joined ? <button className="submit" onClick={() => {
       setError("");
       setJoined(true);

@@ -16,6 +16,7 @@ pub struct AppState {
     /// События и presence. Несколько процессов делят один Redis.
     pub gateway: Hub,
     pub voice: Option<Arc<crate::config::VoiceSettings>>,
+    pub sfu_turn: Option<Arc<crate::config::TurnSettings>>,
     pub sfu_socket: Option<std::path::PathBuf>,
 }
 
@@ -43,22 +44,38 @@ impl AppState {
                     && v.api_secret != auth.jwt_secret,
                 "voice requires a WebSocket URL, API key and distinct secret of at least 32 bytes"
             );
-            if let Some(turn) = &v.turn {
-                anyhow::ensure!(
-                    !turn.urls.is_empty() && turn.urls.iter().all(|url| valid_turn_url(url)),
-                    "voice.turn.urls requires TURN URIs"
-                );
-                anyhow::ensure!(
-                    turn.secret.len() >= 32
-                        && turn.secret != auth.jwt_secret
-                        && turn.secret != v.api_secret,
-                    "TURN requires a distinct secret of at least 32 bytes"
-                );
-            }
+        }
+        if settings.sfu_turn.is_some() {
+            anyhow::ensure!(
+                settings.sfu_socket.is_some(),
+                "sfu_turn requires sfu_socket"
+            );
+        }
+        for turn in [
+            settings.sfu_turn.as_ref(),
+            settings.voice.as_ref().and_then(|v| v.turn.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            anyhow::ensure!(
+                !turn.urls.is_empty() && turn.urls.iter().all(|url| valid_turn_url(url)),
+                "TURN configuration requires TURN URIs"
+            );
+            anyhow::ensure!(
+                turn.secret.len() >= 32
+                    && turn.secret != auth.jwt_secret
+                    && settings
+                        .voice
+                        .as_ref()
+                        .is_none_or(|v| v.api_secret != turn.secret),
+                "TURN requires a distinct secret of at least 32 bytes"
+            );
         }
         Ok(Self {
             db,
             voice: settings.voice.clone().map(Arc::new),
+            sfu_turn: settings.sfu_turn.clone().map(Arc::new),
             sfu_socket: settings.sfu_socket.clone(),
             jwt: Arc::new(Jwt::new(
                 &auth.jwt_secret,

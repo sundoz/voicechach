@@ -17,7 +17,8 @@ type Handlers = {
   onLagged: (channelId: string) => void;
 };
 
-type VoiceReply = { sdp: string; canSpeak: boolean };
+export type VoiceMember = { user_id: string; username: string; speaking: boolean };
+type VoiceReply = { sdp: string; canSpeak: boolean } | { members: VoiceMember[] };
 type VoiceHandler = (reply: VoiceReply | null) => void;
 
 export type Gateway = {
@@ -78,6 +79,7 @@ export function connectGateway(handlers: Handlers): Gateway {
         id?: string;
         sdp?: string;
         can_speak?: boolean;
+        members?: VoiceMember[];
         code?: string;
         event?: string;
         data?: unknown;
@@ -92,6 +94,8 @@ export function connectGateway(handlers: Handlers): Gateway {
       if (call && frame.id === call.id) {
         if (frame.op === "voice_answer" && frame.sdp) {
           call.handler({ sdp: frame.sdp, canSpeak: frame.can_speak === true });
+        } else if (frame.op === "voice_members" && frame.members) {
+          call.handler({ members: frame.members });
         } else if (frame.op === "voice_ended" || frame.op === "voice_error") {
           call.handler(null);
           call = null;
