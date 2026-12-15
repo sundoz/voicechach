@@ -48,12 +48,19 @@ export function ChatScreen({
 
   const busyRef = useRef(false);
   const ticket = useRef(0);
+  const channelRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollMode = useRef<ScrollMode>("bottom");
   const preserveHeight = useRef(0);
 
   const guild = guilds.find((item) => item.id === guildId) ?? null;
   const channel = channels.find((item) => item.id === channelId) ?? null;
+  channelRef.current = channelId;
+
+  function claim(): () => boolean {
+    const mine = ++ticket.current;
+    return () => ticket.current === mine;
+  }
 
   async function run(action: () => Promise<void>): Promise<void> {
     if (busyRef.current) return;
@@ -105,8 +112,8 @@ export function ChatScreen({
 
   useEffect(() => {
     let cancelled = false;
-    const mine = ++ticket.current;
-    const still = () => !cancelled && ticket.current === mine;
+    const current = claim();
+    const still = () => !cancelled && current();
     void (async () => {
       try {
         const list = await listGuilds();
@@ -134,11 +141,13 @@ export function ChatScreen({
     event.preventDefault();
     const name = guildName;
     await run(async () => {
+      const still = claim();
       const created = await createGuild(name);
-      setGuildName("");
       const list = await listGuilds();
       setGuilds(list);
-      await showGuild(created.id, () => true);
+      setGuildName("");
+      if (!still()) return;
+      await showGuild(created.id, still);
     });
   }
 
@@ -146,11 +155,13 @@ export function ChatScreen({
     event.preventDefault();
     const code = inviteCode;
     await run(async () => {
+      const still = claim();
       const joined = await joinGuild(code);
-      setInviteCode("");
       const list = await listGuilds();
       setGuilds(list);
-      await showGuild(joined.id, () => true);
+      setInviteCode("");
+      if (!still()) return;
+      await showGuild(joined.id, still);
     });
   }
 
@@ -161,12 +172,14 @@ export function ChatScreen({
     const kind = channelKind;
     const target = guildId;
     await run(async () => {
+      const still = claim();
       const created = await createChannel(target, name, kind);
       setChannelName("");
       setChannelKind("text");
       const next = await listChannels(target);
+      if (!still()) return;
       setChannels(next);
-      await showChannel(created.id, created.kind, () => true);
+      await showChannel(created.id, created.kind, still);
     });
   }
 
@@ -176,7 +189,9 @@ export function ChatScreen({
     const content = draft;
     const target = channelId;
     await run(async () => {
+      const still = claim();
       const created = await sendMessage(target, content);
+      if (!still() || channelRef.current !== target) return;
       scrollMode.current = "bottom";
       setMessages((current) =>
         current.some((item) => item.id === created.id) ? current : [...current, created],
@@ -190,7 +205,9 @@ export function ChatScreen({
     const content = editDraft;
     const target = channelId;
     await run(async () => {
+      const still = claim();
       const updated = await editMessage(target, messageId, content);
+      if (!still() || channelRef.current !== target) return;
       setMessages((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       setEditingId(null);
     });
@@ -200,7 +217,9 @@ export function ChatScreen({
     if (!channelId) return;
     const target = channelId;
     await run(async () => {
+      const still = claim();
       await deleteMessage(target, messageId);
+      if (!still() || channelRef.current !== target) return;
       setMessages((current) => current.filter((item) => item.id !== messageId));
     });
   }
@@ -210,9 +229,11 @@ export function ChatScreen({
     const cursor = nextBefore;
     const target = channel.id;
     await run(async () => {
+      const still = claim();
+      const page = await listMessages(target, cursor);
+      if (!still() || channelRef.current !== target) return;
       preserveHeight.current = listRef.current?.scrollHeight ?? 0;
       scrollMode.current = "preserve";
-      const page = await listMessages(target, cursor);
       setMessages((current) => [...page.messages.slice().reverse(), ...current]);
       setNextBefore(page.next_before);
     });
@@ -238,9 +259,10 @@ export function ChatScreen({
                 className="nav"
                 aria-current={item.id === guildId ? "true" : undefined}
                 onClick={() => {
-                  if (busyRef.current) return;
-                  const mine = ++ticket.current;
-                  void run(() => showGuild(item.id, () => ticket.current === mine));
+                  const still = claim();
+                  void showGuild(item.id, still).catch((cause: unknown) => {
+                    if (still()) setError(explain(cause));
+                  });
                 }}
               >
                 {item.name}
@@ -293,10 +315,9 @@ export function ChatScreen({
               className="ghost"
               type="button"
               onClick={() => {
-                void run(async () => {
-                  await logout();
-                  onLogout();
-                });
+                void logout()
+                  .then(onLogout)
+                  .catch((cause: unknown) => setError(explain(cause)));
               }}
             >
               выйти
@@ -322,9 +343,10 @@ export function ChatScreen({
                 className="nav"
                 aria-current={item.id === channelId ? "true" : undefined}
                 onClick={() => {
-                  if (busyRef.current) return;
-                  const mine = ++ticket.current;
-                  void run(() => showChannel(item.id, item.kind, () => ticket.current === mine));
+                  const still = claim();
+                  void showChannel(item.id, item.kind, still).catch((cause: unknown) => {
+                    if (still()) setError(explain(cause));
+                  });
                 }}
               >
                 {item.name}
@@ -408,7 +430,9 @@ export function ChatScreen({
                       onChange={(event) => setEditDraft(event.target.value)}
                     />
                     <div className="msg-actions">
-                      <button type="submit">сохранить</button>
+                      <button type="submit" disabled={busy}>
+                        сохранить
+                      </button>
                       <button type="button" onClick={() => setEditingId(null)}>
                         отмена
                       </button>
@@ -421,6 +445,7 @@ export function ChatScreen({
                   <div className="msg-actions">
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() => {
                         setEditingId(message.id);
                         setEditDraft(message.content);
@@ -430,6 +455,7 @@ export function ChatScreen({
                     </button>
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() => {
                         void removeMessage(message.id);
                       }}

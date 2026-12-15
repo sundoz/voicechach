@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { health, restore, type User } from "./api";
+import { health, onSessionLost, restore, type User } from "./api";
 import { AuthScreen } from "./AuthScreen";
 import { ChatScreen } from "./ChatScreen";
 
@@ -8,6 +8,8 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [apiReady, setApiReady] = useState(false);
   const [booted, setBooted] = useState(false);
+
+  useEffect(() => onSessionLost(() => setUser(null)), []);
 
   useEffect(() => {
     let cancelled = false;
