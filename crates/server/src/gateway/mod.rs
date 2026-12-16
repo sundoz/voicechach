@@ -33,6 +33,14 @@ pub enum Dispatch {
     PresenceUpdate(Presence),
     /// Новый личный диалог. Кадр получают оба участника, даже без подписки.
     DirectOpen(DirectOpened),
+    /// Текущая картинка профиля. Кадр получают все живые сокеты.
+    AvatarUpdate(AvatarUpdate),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AvatarUpdate {
+    pub user_id: Uuid,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

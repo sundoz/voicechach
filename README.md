@@ -285,7 +285,7 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | GET | `/users/@me` | текущий пользователь, `Authorization: Bearer <access_token>` |
 | POST | `/users/@me/avatar` | `{content_type, size_bytes}` → ссылка на загрузку png, jpeg, gif или webp до 2 МБ |
 | POST | `/users/@me/avatar/complete` | `{id, content_type, size_bytes}` после PUT → пользователь с `avatar_url` |
-| DELETE | `/users/@me/avatar` | убрать картинку профиля |
+| DELETE | `/users/@me/avatar` | убрать картинку профиля. Старый объект удаляется после истечения ссылки, смена приходит событием `AVATAR_UPDATE` |
 | POST | `/guilds` | `{name}` → гильдия, создатель становится владельцем |
 | GET | `/guilds` | гильдии текущего пользователя |
 | GET | `/dms` | личные диалоги: собеседник и число непрочитанных |

@@ -68,6 +68,7 @@ export function ChatScreen({
   const [pending, setPending] = useState<{ id: string; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user.avatar_url);
+  const knownAvatars = useRef(new Map<string, string | null>());
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<ChatMessage[] | null>(null);
 
@@ -114,7 +115,7 @@ export function ChatScreen({
   }
 
   function rememberDms(list: DirectChannel[]): void {
-    setDms(list);
+    setDms(list.map(paintDm));
     setUnreads((current) => {
       const next = { ...current };
       for (const item of list) next[item.id] = item.unread;
@@ -137,7 +138,7 @@ export function ChatScreen({
     setEditingId(null);
     setPending([]);
     scrollMode.current = "bottom";
-    setMessages(page.messages.slice().reverse());
+    setMessages(page.messages.slice().reverse().map(paintAvatar));
     setNextBefore(page.next_before);
     const newest = page.messages[0];
     if (newest) {
@@ -189,6 +190,31 @@ export function ChatScreen({
     };
   }, []);
 
+  function paintAvatar(message: ChatMessage): ChatMessage {
+    if (!knownAvatars.current.has(message.author_id)) return message;
+    const url = knownAvatars.current.get(message.author_id) ?? null;
+    return message.author_avatar_url === url ? message : { ...message, author_avatar_url: url };
+  }
+
+  function paintDm(item: DirectChannel): DirectChannel {
+    if (!knownAvatars.current.has(item.peer.id)) return item;
+    const url = knownAvatars.current.get(item.peer.id) ?? null;
+    return item.peer.avatar_url === url
+      ? item
+      : { ...item, peer: { ...item.peer, avatar_url: url } };
+  }
+
+  function rememberAvatar(personId: string, url: string | null): void {
+    knownAvatars.current.set(personId, url);
+    if (personId === user.id) setAvatarUrl(url);
+    setMessages((current) => current.map((item) => paintAvatar(item)));
+    setDms((current) =>
+      current.map((item) =>
+        item.peer.id === personId ? { ...item, peer: { ...item.peer, avatar_url: url } } : item,
+      ),
+    );
+  }
+
   useEffect(() => {
     const timers = new Set<number>();
     let sawOffline = false;
@@ -199,7 +225,7 @@ export function ChatScreen({
           guildIdNow ? listUnreads(guildIdNow) : Promise.resolve(null),
         ]);
         if (guildIdNow && guildRef.current !== guildIdNow) return;
-        setDms(directs);
+        setDms(directs.map(paintDm));
         setUnreads((current) => {
           const next = { ...current };
           for (const item of directs) next[item.id] = item.unread;
@@ -226,7 +252,7 @@ export function ChatScreen({
             .then(async (page) => {
               if (channelRef.current !== channelIdNow) return;
               scrollMode.current = "bottom";
-              setMessages(page.messages.slice().reverse());
+              setMessages(page.messages.slice().reverse().map(paintAvatar));
               setNextBefore(page.next_before);
               const newest = page.messages[0];
               if (newest) await ackRead(channelIdNow, newest.id);
@@ -271,17 +297,24 @@ export function ChatScreen({
         }
         if (!open) return;
         if (stick) scrollMode.current = "bottom";
+        const painted = paintAvatar(message);
         setMessages((current) =>
-          current.some((item) => item.id === message.id) ? current : [...current, message],
+          current.some((item) => item.id === painted.id) ? current : [...current, painted],
         );
       },
       onMessageUpdate: (message) => {
         if (message.channel_id !== channelRef.current) return;
-        setMessages((current) => current.map((item) => (item.id === message.id ? message : item)));
+        const painted = paintAvatar(message);
+        setMessages((current) =>
+          current.map((item) => (item.id === painted.id ? painted : item)),
+        );
       },
       onMessageDelete: (id, channelId) => {
         if (channelId !== channelRef.current) return;
         setMessages((current) => current.filter((item) => item.id !== id));
+      },
+      onAvatar: (update) => {
+        rememberAvatar(update.user_id, update.avatar_url);
       },
       onDirectOpen: (opened) => {
         const peer = opened.users.find((item) => item.id !== user.id);
@@ -299,7 +332,7 @@ export function ChatScreen({
           .then((page) => {
             if (channelRef.current !== channelId) return;
             scrollMode.current = "bottom";
-            setMessages(page.messages.slice().reverse());
+            setMessages(page.messages.slice().reverse().map(paintAvatar));
             setNextBefore(page.next_before);
           })
           .catch((cause: unknown) => setError(explain(cause)));
@@ -382,17 +415,7 @@ export function ChatScreen({
   }
 
   function applyOwnAvatar(url: string | null): void {
-    setAvatarUrl(url);
-    setMessages((current) =>
-      current.map((item) =>
-        item.author_id === user.id ? { ...item, author_avatar_url: url } : item,
-      ),
-    );
-    setDms((current) =>
-      current.map((item) =>
-        item.peer.id === user.id ? { ...item, peer: { ...item.peer, avatar_url: url } } : item,
-      ),
-    );
+    rememberAvatar(user.id, url);
   }
 
   async function pickAvatar(file: File | undefined): Promise<void> {
@@ -444,8 +467,9 @@ export function ChatScreen({
       );
       if (!still() || channelRef.current !== target) return;
       scrollMode.current = "bottom";
+      const painted = paintAvatar(created);
       setMessages((current) =>
-        current.some((item) => item.id === created.id) ? current : [...current, created],
+        current.some((item) => item.id === painted.id) ? current : [...current, painted],
       );
       setDraft("");
       setPending([]);
@@ -460,7 +484,9 @@ export function ChatScreen({
       const still = claim();
       const updated = await editMessage(target, messageId, content);
       if (!still() || channelRef.current !== target) return;
-      setMessages((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setMessages((current) =>
+        current.map((item) => (item.id === updated.id ? paintAvatar(updated) : item)),
+      );
       setEditingId(null);
     });
   }
@@ -486,7 +512,7 @@ export function ChatScreen({
       if (!still() || channelRef.current !== target) return;
       preserveHeight.current = listRef.current?.scrollHeight ?? 0;
       scrollMode.current = "preserve";
-      setMessages((current) => [...page.messages.slice().reverse(), ...current]);
+      setMessages((current) => [...page.messages.slice().reverse().map(paintAvatar), ...current]);
       setNextBefore(page.next_before);
     });
   }
@@ -531,7 +557,9 @@ export function ChatScreen({
         ? await removeReaction(target, message.id, emoji)
         : await addReaction(target, message.id, emoji);
       if (!still() || channelRef.current !== target) return;
-      setMessages((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setMessages((current) =>
+        current.map((item) => (item.id === updated.id ? paintAvatar(updated) : item)),
+      );
     });
   }
 

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE users\n        SET avatar_key = NULL, avatar_type = NULL, avatar_floor = $2, updated_at = now()\n        WHERE id = $1\n          AND (avatar_floor IS NULL OR avatar_floor < $2)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b4e468c8619c4d2d834e37e4971f44628b6611c7aa70aa31720c9e8eaaf31b73"
+}

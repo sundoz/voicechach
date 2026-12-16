@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM retired_avatars AS retired\n        WHERE retired.delete_after <= now()\n          AND NOT EXISTS (\n              SELECT 1 FROM users WHERE users.avatar_key = retired.object_key\n          )\n        RETURNING retired.object_key\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "object_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "retired_avatars",
+            "name": "object_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5f02e7f299564f22aef299c5c9ce5c295dc3095129a2f7634ff4d231e46c67e8"
+}

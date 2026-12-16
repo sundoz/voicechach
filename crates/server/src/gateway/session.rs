@@ -296,6 +296,7 @@ where
         }
         Dispatch::PresenceUpdate(presence) => presence.user_id != user.id,
         Dispatch::DirectOpen(opened) => opened.users.iter().any(|person| person.id == user.id),
+        Dispatch::AvatarUpdate(_) => true,
     };
     if !mine {
         return true;

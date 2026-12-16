@@ -18,6 +18,7 @@ type Handlers = {
     channel_id: string;
     users: { id: string; username: string; avatar_url?: string | null }[];
   }) => void;
+  onAvatar: (update: { user_id: string; avatar_url: string | null }) => void;
   onLagged: (channelId: string) => void;
 };
 
@@ -144,6 +145,9 @@ export function connectGateway(handlers: Handlers): Gateway {
             users: { id: string; username: string; avatar_url?: string | null }[];
           },
         );
+      }
+      if (frame.event === "AVATAR_UPDATE") {
+        handlers.onAvatar(frame.data as { user_id: string; avatar_url: string | null });
       }
     };
     ws.onclose = () => {
