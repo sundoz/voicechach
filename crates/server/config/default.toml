@@ -27,6 +27,11 @@ messages_burst = 60
 level = "info,server=debug,tower_http=debug,sqlx=warn"
 format = "pretty"
 
+# Метрики /metrics есть всегда. Трейсы уходят в OTLP, только если задан адрес.
+# APP__TELEMETRY__OTLP_ENDPOINT=http://127.0.0.1:4318
+[telemetry]
+service_name = "voicechach"
+
 [auth]
 # jwt_secret задаётся в config/local.toml (для разработки)
 # или через APP__AUTH__JWT_SECRET (в проде).

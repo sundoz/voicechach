@@ -1,4 +1,4 @@
-.PHONY: deps down run web test lint fmt check docker migrate migration prepare
+.PHONY: deps down run web test lint fmt check docker migrate migration prepare observe
 
 deps:            ## Поднять Postgres, Redis и Garage
 	docker compose up -d postgres redis garage
@@ -26,6 +26,9 @@ check: lint test
 
 docker:          ## Собрать образ
 	docker build -t voicechach-server .
+
+observe:         ## Prometheus, Tempo, Grafana и Alertmanager
+	docker compose -f docker-compose.yml -f compose.observe.yml up -d prometheus tempo grafana alertmanager
 
 migrate:         ## Применить миграции (нужен sqlx-cli)
 	sqlx migrate run

@@ -49,6 +49,7 @@ enum ClientFrame {
 }
 
 pub async fn run(socket: WebSocket, state: AppState) {
+    let _sockets = SocketCount::enter();
     let (mut sink, mut stream) = socket.split();
     let Some(user) = identify(&mut sink, &mut stream, &state).await else {
         return;
@@ -344,6 +345,21 @@ where
     sink.send(Message::Text(Utf8Bytes::from(text)))
         .await
         .is_ok()
+}
+
+struct SocketCount;
+
+impl SocketCount {
+    fn enter() -> Self {
+        crate::telemetry::socket_opened();
+        Self
+    }
+}
+
+impl Drop for SocketCount {
+    fn drop(&mut self) {
+        crate::telemetry::socket_closed();
+    }
 }
 
 struct OfflineOnDrop {
