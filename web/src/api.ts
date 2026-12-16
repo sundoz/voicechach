@@ -298,6 +298,7 @@ export type ChatMessage = {
   attachments?: Attachment[];
   reactions?: Reaction[];
   mentions?: Mention[];
+  mentions_everyone?: boolean;
   author_avatar_url?: string | null;
 };
 

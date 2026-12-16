@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{
     Access, Attachment, Channel, DirectChannel, DirectUser, EVERYONE_PERMISSIONS, EVERYONE_ROLE,
-    Guild, KNOWN_PERMISSIONS, MANAGE_CHANNELS, MANAGE_MESSAGES, MANAGE_ROLES, Message, MessagePage,
-    Role, SEND_MESSAGES, Unread, VIEW_CHANNEL, repo,
+    Guild, KNOWN_PERMISSIONS, MANAGE_CHANNELS, MANAGE_MESSAGES, MANAGE_ROLES, MENTION_EVERYONE,
+    Message, MessagePage, Role, SEND_MESSAGES, Unread, VIEW_CHANNEL, repo,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -251,6 +251,7 @@ pub async fn create_message(
         confirm_uploads(db, store, channel_id, user_id, attachment_ids).await?;
     }
     let mentioned = mentioned_users(db, &channel, &content).await?;
+    let everyone = everyone_ping(&channel, &access, &content);
     let id = Uuid::now_v7();
     let mut tx = db.begin().await?;
     repo::insert_message(
@@ -260,6 +261,7 @@ pub async fn create_message(
         user_id,
         &content,
         compose.reply_to,
+        everyone,
     )
     .await?;
     if !attachment_ids.is_empty() {
@@ -282,7 +284,7 @@ pub async fn update_message(
     message_id: Uuid,
     content: &str,
 ) -> AppResult<Message> {
-    let (channel, _) = readable_channel(db, user_id, channel_id).await?;
+    let (channel, access) = readable_channel(db, user_id, channel_id).await?;
     let message = repo::find_message(db, channel_id, message_id)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -292,8 +294,9 @@ pub async fn update_message(
     let has_file = repo::message_has_attachment(db, message_id).await?;
     let content = clean_content(content, has_file)?;
     let mentioned = mentioned_users(db, &channel, &content).await?;
+    let everyone = everyone_ping(&channel, &access, &content);
     let mut tx = db.begin().await?;
-    repo::update_message(&mut *tx, message_id, &content).await?;
+    repo::update_message(&mut *tx, message_id, &content, everyone).await?;
     repo::replace_mentions(&mut tx, message_id, &mentioned).await?;
     tx.commit().await?;
     load_message(db, store, channel_id, message_id).await
@@ -721,6 +724,12 @@ async fn mentioned_users(db: &PgPool, channel: &Channel, content: &str) -> AppRe
     Ok(ids)
 }
 
+fn everyone_ping(channel: &Channel, access: &Access, content: &str) -> bool {
+    channel.guild_id.is_some()
+        && access.allows(MENTION_EVERYONE)
+        && mention_names(content).iter().any(|name| name == "everyone")
+}
+
 fn mention_names(content: &str) -> Vec<String> {
     let bytes = content.as_bytes();
     let mut names = Vec::new();
@@ -836,6 +845,7 @@ mod mention_tests {
             mention_names("привет @Bob, напиши @bob и mail@bob.com, не @no"),
             vec!["bob".to_string()]
         );
+        assert!(mention_names("всем @Everyone").contains(&"everyone".to_string()));
         assert_eq!(like_pattern("100%_a\\b"), "%100\\%\\_a\\\\b%");
     }
 }

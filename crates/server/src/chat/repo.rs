@@ -19,6 +19,7 @@ struct MessageRow {
     edited_at: Option<DateTime<Utc>>,
     author_avatar_key: Option<String>,
     author_avatar_type: Option<String>,
+    mentions_everyone: bool,
 }
 
 impl From<MessageRow> for Message {
@@ -38,6 +39,7 @@ impl From<MessageRow> for Message {
             author_avatar_url: None,
             author_avatar_key: row.author_avatar_key,
             author_avatar_type: row.author_avatar_type,
+            mentions_everyone: row.mentions_everyone,
         }
     }
 }
@@ -377,7 +379,8 @@ pub async fn list_messages(
             r#"
             SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                    m.content, m.reply_to, m.created_at, m.edited_at,
-                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
+                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type,
+                   m.mentions_everyone
             FROM messages m
             JOIN users u ON u.id = m.author_id
             WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND m.id < $2
@@ -396,7 +399,8 @@ pub async fn list_messages(
             r#"
             SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                    m.content, m.reply_to, m.created_at, m.edited_at,
-                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
+                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type,
+                   m.mentions_everyone
             FROM messages m
             JOIN users u ON u.id = m.author_id
             WHERE m.channel_id = $1 AND m.deleted_at IS NULL
@@ -422,7 +426,8 @@ pub async fn find_message(
         r#"
         SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                m.content, m.reply_to, m.created_at, m.edited_at,
-               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
+               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type,
+               m.mentions_everyone
         FROM messages m
         JOIN users u ON u.id = m.author_id
         WHERE m.channel_id = $1 AND m.id = $2 AND m.deleted_at IS NULL
@@ -442,17 +447,19 @@ pub async fn insert_message(
     author_id: Uuid,
     content: &str,
     reply_to: Option<Uuid>,
+    mentions_everyone: bool,
 ) -> sqlx::Result<()> {
     sqlx::query!(
         r#"
-        INSERT INTO messages (id, channel_id, author_id, content, reply_to)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO messages (id, channel_id, author_id, content, reply_to, mentions_everyone)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
         id,
         channel_id,
         author_id,
         content,
         reply_to,
+        mentions_everyone,
     )
     .execute(db)
     .await?;
@@ -463,15 +470,17 @@ pub async fn update_message(
     db: impl PgExecutor<'_>,
     message_id: Uuid,
     content: &str,
+    mentions_everyone: bool,
 ) -> sqlx::Result<()> {
     sqlx::query!(
         r#"
         UPDATE messages
-        SET content = $2, edited_at = now()
+        SET content = $2, edited_at = now(), mentions_everyone = $3
         WHERE id = $1 AND deleted_at IS NULL
         "#,
         message_id,
         content,
+        mentions_everyone,
     )
     .execute(db)
     .await?;
@@ -1085,7 +1094,8 @@ pub async fn search_messages(
         r#"
         SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                m.content, m.reply_to, m.created_at, m.edited_at,
-               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
+               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type,
+               m.mentions_everyone
         FROM messages m
         JOIN channels c ON c.id = m.channel_id
         JOIN users u ON u.id = m.author_id
