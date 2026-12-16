@@ -14,6 +14,10 @@ type Handlers = {
   onMessageCreate: (message: ChatMessage) => void;
   onMessageUpdate: (message: ChatMessage) => void;
   onMessageDelete: (id: string, channelId: string) => void;
+  onDirectOpen: (opened: {
+    channel_id: string;
+    users: { id: string; username: string }[];
+  }) => void;
   onLagged: (channelId: string) => void;
 };
 
@@ -133,6 +137,11 @@ export function connectGateway(handlers: Handlers): Gateway {
         handlers.onTyping(frame.data as { channel_id: string; user_id: string; username: string });
       }
       if (frame.event === "PRESENCE_UPDATE") handlers.onPresence(frame.data as Presence);
+      if (frame.event === "DIRECT_OPEN") {
+        handlers.onDirectOpen(
+          frame.data as { channel_id: string; users: { id: string; username: string }[] },
+        );
+      }
     };
     ws.onclose = () => {
       if (socket === ws) socket = null;

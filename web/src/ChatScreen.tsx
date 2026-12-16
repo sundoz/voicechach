@@ -12,9 +12,11 @@ import {
   explain,
   joinGuild,
   listChannels,
+  listDms,
   listGuilds,
   listMessages,
   listUnreads,
+  openDm,
   logout,
   removeReaction,
   searchMessages,
@@ -22,6 +24,7 @@ import {
   uploadAttachment,
   type Channel,
   type ChatMessage,
+  type DirectChannel,
   type Guild,
   type User,
 } from "./api";
@@ -40,6 +43,7 @@ export function ChatScreen({
   onLogout: () => void;
 }) {
   const [guilds, setGuilds] = useState<Guild[]>([]);
+  const [dms, setDms] = useState<DirectChannel[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [guildId, setGuildId] = useState<string | null>(null);
@@ -49,6 +53,7 @@ export function ChatScreen({
   const [busy, setBusy] = useState(false);
   const [guildName, setGuildName] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [peerName, setPeerName] = useState("");
   const [channelName, setChannelName] = useState("");
   const [channelKind, setChannelKind] = useState("text");
   const [draft, setDraft] = useState("");
@@ -70,12 +75,17 @@ export function ChatScreen({
   const listRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const guildRef = useRef<string | null>(null);
-  const textChannelsRef = useRef<Set<string>>(new Set());
+  const watchedRef = useRef<Set<string>>(new Set());
   const scrollMode = useRef<ScrollMode>("bottom");
   const preserveHeight = useRef(0);
 
   const guild = guilds.find((item) => item.id === guildId) ?? null;
-  const channel = channels.find((item) => item.id === channelId) ?? null;
+  const dm = dms.find((item) => item.id === channelId) ?? null;
+  const channel =
+    channels.find((item) => item.id === channelId) ??
+    (dm
+      ? { id: dm.id, guild_id: null, kind: "dm", name: dm.peer.username, position: 0 }
+      : null);
   channelRef.current = channelId;
   guildRef.current = guildId;
   messagesRef.current = messages;
@@ -100,8 +110,17 @@ export function ChatScreen({
     }
   }
 
+  function rememberDms(list: DirectChannel[]): void {
+    setDms(list);
+    setUnreads((current) => {
+      const next = { ...current };
+      for (const item of list) next[item.id] = item.unread;
+      return next;
+    });
+  }
+
   async function showChannel(id: string, kind: string, still: () => boolean): Promise<void> {
-    if (kind !== "text") {
+    if (!canTalk(kind)) {
       if (!still()) return;
       setChannelId(id);
       setEditingId(null);
@@ -131,7 +150,12 @@ export function ChatScreen({
     setGuildId(id);
     setHits(null);
     setChannels(nextChannels);
-    setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
+    setUnreads((current) => {
+      const next = { ...current };
+      for (const item of nextChannels) next[item.id] = 0;
+      for (const item of counts) next[item.channel_id] = item.count;
+      return next;
+    });
     const next = nextChannels.find((item) => item.kind === "text") ?? nextChannels[0];
     if (!next) {
       setChannelId(null);
@@ -148,9 +172,10 @@ export function ChatScreen({
     const still = () => !cancelled && current();
     void (async () => {
       try {
-        const list = await listGuilds();
+        const [list, directs] = await Promise.all([listGuilds(), listDms()]);
         if (!still()) return;
         setGuilds(list);
+        rememberDms(directs);
         if (list[0]) await showGuild(list[0].id, still);
       } catch (cause) {
         if (still()) setError(explain(cause));
@@ -164,6 +189,25 @@ export function ChatScreen({
   useEffect(() => {
     const timers = new Set<number>();
     let sawOffline = false;
+    const refreshBadges = (guildIdNow: string | null, keepOpen?: string): void => {
+      void (async () => {
+        const [directs, counts] = await Promise.all([
+          listDms(),
+          guildIdNow ? listUnreads(guildIdNow) : Promise.resolve(null),
+        ]);
+        if (guildIdNow && guildRef.current !== guildIdNow) return;
+        setDms(directs);
+        setUnreads((current) => {
+          const next = { ...current };
+          for (const item of directs) next[item.id] = item.unread;
+          if (counts) {
+            for (const item of counts) next[item.channel_id] = item.count;
+          }
+          if (keepOpen) next[keepOpen] = 0;
+          return next;
+        });
+      })().catch(() => undefined);
+    };
     const gateway = connectGateway({
       onStatus: (status) => {
         setSocket(status);
@@ -173,7 +217,7 @@ export function ChatScreen({
         const guildIdNow = guildRef.current;
         const channelIdNow = channelRef.current;
         const stick = nearBottom(listRef.current);
-        const text = channelIdNow !== null && textChannelsRef.current.has(channelIdNow);
+        const text = channelIdNow !== null && watchedRef.current.has(channelIdNow);
         if (text && channelIdNow && stick) {
           void listMessages(channelIdNow)
             .then(async (page) => {
@@ -182,26 +226,13 @@ export function ChatScreen({
               setMessages(page.messages.slice().reverse());
               setNextBefore(page.next_before);
               const newest = page.messages[0];
-              if (newest) {
-                await ackRead(channelIdNow, newest.id);
-                setUnreads((current) => ({ ...current, [channelIdNow]: 0 }));
-              }
-              if (!guildIdNow) return;
-              const counts = await listUnreads(guildIdNow);
-              if (guildRef.current !== guildIdNow) return;
-              setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
-              if (newest) setUnreads((current) => ({ ...current, [channelIdNow]: 0 }));
+              if (newest) await ackRead(channelIdNow, newest.id);
+              refreshBadges(guildIdNow, channelIdNow);
             })
             .catch(() => undefined);
           return;
         }
-        if (!guildIdNow) return;
-        void listUnreads(guildIdNow)
-          .then((counts) => {
-            if (guildRef.current !== guildIdNow) return;
-            setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
-          })
-          .catch(() => undefined);
+        refreshBadges(guildIdNow);
       },
       onReady: (presences) => setOnline(presenceMap(presences)),
       onPresence: (presence) => {
@@ -228,7 +259,7 @@ export function ChatScreen({
           if (stick) {
             void ackRead(message.channel_id, message.id).catch(() => undefined);
             setUnreads((current) => ({ ...current, [message.channel_id]: 0 }));
-          } else if (open || textChannelsRef.current.has(message.channel_id)) {
+          } else if (open || watchedRef.current.has(message.channel_id)) {
             setUnreads((current) => ({
               ...current,
               [message.channel_id]: (current[message.channel_id] ?? 0) + 1,
@@ -249,16 +280,18 @@ export function ChatScreen({
         if (channelId !== channelRef.current) return;
         setMessages((current) => current.filter((item) => item.id !== id));
       },
+      onDirectOpen: (opened) => {
+        const peer = opened.users.find((item) => item.id !== user.id);
+        if (!peer) return;
+        setDms((current) =>
+          current.some((item) => item.id === opened.channel_id)
+            ? current
+            : [{ id: opened.channel_id, peer, unread: 0 }, ...current],
+        );
+        refreshBadges(guildRef.current);
+      },
       onLagged: (channelId) => {
-        const guildIdNow = guildRef.current;
-        if (guildIdNow) {
-          void listUnreads(guildIdNow)
-            .then((counts) => {
-              if (guildRef.current !== guildIdNow) return;
-              setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
-            })
-            .catch(() => undefined);
-        }
+        refreshBadges(guildRef.current);
         void listMessages(channelId)
           .then((page) => {
             if (channelRef.current !== channelId) return;
@@ -279,15 +312,18 @@ export function ChatScreen({
 
   useEffect(() => {
     setTyping({});
-    const id = channel?.kind === "text" ? channel.id : null;
+    const id = channel && canTalk(channel.kind) ? channel.id : null;
     gatewayRef.current?.subscribe(id);
   }, [user.id, channel?.id, channel?.kind]);
 
   useEffect(() => {
-    const ids = channels.filter((item) => item.kind === "text").map((item) => item.id);
-    textChannelsRef.current = new Set(ids);
+    const ids = [
+      ...channels.filter((item) => item.kind === "text").map((item) => item.id),
+      ...dms.map((item) => item.id),
+    ];
+    watchedRef.current = new Set(ids);
     gatewayRef.current?.watch(ids);
-  }, [channels]);
+  }, [channels, dms]);
 
   useLayoutEffect(() => {
     const node = listRef.current;
@@ -322,6 +358,23 @@ export function ChatScreen({
       setInviteCode("");
       if (!still()) return;
       await showGuild(joined.id, still);
+    });
+  }
+
+  async function submitDm(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const username = peerName.trim();
+    if (!username) return;
+    await run(async () => {
+      const still = claim();
+      const opened = await openDm(username);
+      setPeerName("");
+      setDms((current) => [opened, ...current.filter((item) => item.id !== opened.id)]);
+      setGuildId(null);
+      setChannels([]);
+      setHits(null);
+      if (!still()) return;
+      await showChannel(opened.id, "dm", still);
     });
   }
 
@@ -494,6 +547,47 @@ export function ChatScreen({
               </button>
             ))
           )}
+          <p className="section">личные</p>
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              void submitDm(event);
+            }}
+          >
+            <input
+              maxLength={32}
+              placeholder="имя"
+              aria-label="имя собеседника"
+              autoComplete="off"
+              value={peerName}
+              onChange={(event) => setPeerName(event.target.value)}
+            />
+            <button className="submit" type="submit" disabled={busy || peerName.trim().length < 3}>
+              написать
+            </button>
+          </form>
+          {dms.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="nav"
+              aria-current={item.id === channelId && guildId === null ? "true" : undefined}
+              onClick={() => {
+                const still = claim();
+                setGuildId(null);
+                setChannels([]);
+                setHits(null);
+                void showChannel(item.id, "dm", still).catch((cause: unknown) => {
+                  if (still()) setError(explain(cause));
+                });
+              }}
+            >
+              {item.peer.username}
+              {(unreads[item.id] ?? 0) > 0 ? (
+                <span className="unread">{unreads[item.id]}</span>
+              ) : null}
+            </button>
+          ))}
         </div>
         <div className="col-foot">
           <form
@@ -552,11 +646,15 @@ export function ChatScreen({
       </aside>
       <aside className="col">
         <div className="col-head">
-          <h1>{guild?.name ?? "Сервер"}</h1>
-          <p className="invite">{guild ? `код ${guild.invite_code}` : ""}</p>
+          <h1>{guild?.name ?? (dm ? "Личные" : "Сервер")}</h1>
+          <p className="invite">{guild ? `код ${guild.invite_code}` : dm ? "диалог" : ""}</p>
         </div>
         <div className="col-scroll">
-          {!guild ? (
+          {!guild && dm ? (
+            <button className="nav" type="button" aria-current="true">
+              {dm.peer.username}
+            </button>
+          ) : !guild ? (
             <p className="hint">Сначала выберите сервер.</p>
           ) : channels.length === 0 ? (
             <p className="hint">В сервере ещё нет каналов.</p>
@@ -704,7 +802,7 @@ export function ChatScreen({
             import.meta.env.VITE_VOICE_BACKEND === "str0m" ? (
               <SfuRoom key={channel.id} channelId={channel.id} gateway={gatewayRef} />
             ) : <VoiceRoom key={channel.id} channelId={channel.id} />
-          ) : channel.kind === "text" && messages.length === 0 ? (
+          ) : canTalk(channel.kind) && messages.length === 0 ? (
             <p className="hint">В канале пока пусто. Напишите первое сообщение.</p>
           ) : (
             messages.map((message) => (
@@ -795,7 +893,7 @@ export function ChatScreen({
           )}
         </div>
         <p className="error">{error}</p>
-        {channel?.kind === "text" ? (
+        {channel && canTalk(channel.kind) ? (
           <form
             className="composer"
             onSubmit={(event) => {
@@ -836,7 +934,7 @@ export function ChatScreen({
             </button>
           </form>
         ) : null}
-        {channel?.kind === "text" && (pending.length > 0 || uploading) ? (
+        {channel && canTalk(channel.kind) && (pending.length > 0 || uploading) ? (
           <ul className="pending">
             {uploading ? <li>загрузка…</li> : null}
             {pending.map((file) => (
@@ -856,6 +954,10 @@ export function ChatScreen({
       </section>
     </div>
   );
+}
+
+function canTalk(kind: string | undefined): boolean {
+  return kind === "text" || kind === "dm";
 }
 
 function nearBottom(node: HTMLElement | null): boolean {

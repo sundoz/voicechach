@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO channel_recipients (channel_id, user_id)\n        VALUES ($1, $2), ($1, $3)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "94589711739675afd6a557d193b5a577f5c7b3d3a677bd0acf51455f77af7f14"
+}

@@ -12,7 +12,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{chat::Message, state::AppState};
+use crate::{
+    chat::{DirectUser, Message},
+    state::AppState,
+};
 
 pub(crate) use hub::Hub;
 
@@ -22,9 +25,20 @@ pub(crate) use hub::Hub;
 pub enum Dispatch {
     MessageCreate(Message),
     MessageUpdate(Message),
-    MessageDelete { id: Uuid, channel_id: Uuid },
+    MessageDelete {
+        id: Uuid,
+        channel_id: Uuid,
+    },
     Typing(Typing),
     PresenceUpdate(Presence),
+    /// Новый личный диалог. Кадр получают оба участника, даже без подписки.
+    DirectOpen(DirectOpened),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectOpened {
+    pub channel_id: Uuid,
+    pub users: Vec<DirectUser>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

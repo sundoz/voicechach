@@ -11,9 +11,13 @@ use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 use validator::Validate;
 
-use super::{Channel, Guild, Message, MessagePage, Role, Unread, service};
+use super::{Channel, DirectChannel, Guild, Message, MessagePage, Role, Unread, service};
 use crate::{
-    auth::AuthUser, error::AppResult, extract::ValidJson, gateway::Dispatch, state::AppState,
+    auth::AuthUser,
+    error::AppResult,
+    extract::ValidJson,
+    gateway::{DirectOpened, Dispatch},
+    state::AppState,
 };
 
 pub(crate) fn guild_router() -> Router<AppState> {
@@ -33,6 +37,10 @@ pub(crate) fn guild_router() -> Router<AppState> {
         .route("/{guild_id}/members/{user_id}/roles", post(assign_role))
         .route("/{guild_id}/unreads", get(list_unreads))
         .route("/{guild_id}/search", get(search_messages))
+}
+
+pub(crate) fn direct_router() -> Router<AppState> {
+    Router::new().route("/", get(list_directs).post(open_direct))
 }
 
 pub(crate) fn channel_router() -> Router<AppState> {
@@ -69,6 +77,12 @@ struct CreateGuild {
 struct JoinGuild {
     #[validate(length(min = 1, max = 32))]
     invite_code: String,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct OpenDirect {
+    #[validate(length(min = 3, max = 32))]
+    username: String,
 }
 
 #[derive(Deserialize, Validate, ToSchema)]
@@ -166,6 +180,57 @@ struct ListMessagesQuery {
 )]
 async fn list_guilds(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Vec<Guild>>> {
     Ok(Json(service::list_guilds(&state.db, user.id).await?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/dms",
+    tag = "direct",
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Direct conversations, newest activity first", body = Vec<DirectChannel>),
+        (status = 401, description = "Missing or invalid token")
+    )
+)]
+async fn list_directs(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<Vec<DirectChannel>>> {
+    Ok(Json(service::list_directs(&state.db, user.id).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/dms",
+    tag = "direct",
+    security(("bearer" = [])),
+    request_body = OpenDirect,
+    responses(
+        (status = 200, description = "Existing or newly opened conversation", body = DirectChannel),
+        (status = 400, description = "Cannot message yourself"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 404, description = "No user with that username"),
+        (status = 422, description = "Validation failed"),
+        (status = 429, description = "Too many messages")
+    )
+)]
+async fn open_direct(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ValidJson(body): ValidJson<OpenDirect>,
+) -> AppResult<Json<DirectChannel>> {
+    state.gateway.allow_messages(user.id).await?;
+    let opened = service::open_direct(&state.db, user.id, &body.username).await?;
+    if opened.created {
+        state
+            .gateway
+            .publish(Dispatch::DirectOpen(DirectOpened {
+                channel_id: opened.channel.id,
+                users: opened.users,
+            }))
+            .await;
+    }
+    Ok(Json(opened.channel))
 }
 
 #[utoipa::path(
@@ -759,10 +824,12 @@ impl utoipa::Modify for SecurityAddon {
     info(
         title = "voicechach",
         version = "0.1.0",
-        description = "Text chat: guilds, channels, messages. Auth lives at /auth, health at /health."
+        description = "Text chat: guilds, channels, direct messages. Auth lives at /auth, health at /health."
     ),
     paths(
         list_guilds,
+        list_directs,
+        open_direct,
         create_guild,
         join_guild,
         get_guild,
@@ -786,6 +853,7 @@ impl utoipa::Modify for SecurityAddon {
         delete_message
     ),
     tags(
+        (name = "direct", description = "One-to-one conversations"),
         (name = "guilds", description = "Servers, members and roles"),
         (name = "channels", description = "Text and voice channels"),
         (name = "messages", description = "Text messages, newest first")

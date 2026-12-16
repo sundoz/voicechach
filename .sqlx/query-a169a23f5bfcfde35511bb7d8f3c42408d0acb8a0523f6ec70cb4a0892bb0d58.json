@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO channels (id, guild_id, kind, name, position)\n        VALUES ($1, $2, 'dm', '', 0)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a169a23f5bfcfde35511bb7d8f3c42408d0acb8a0523f6ec70cb4a0892bb0d58"
+}

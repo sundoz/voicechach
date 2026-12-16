@@ -4,7 +4,9 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
-use super::{Access, Channel, Guild, Mention, Message, Reaction, Role, Unread};
+use super::{
+    Access, Channel, DirectChannel, DirectUser, Guild, Mention, Message, Reaction, Role, Unread,
+};
 
 struct MessageRow {
     id: Uuid,
@@ -836,6 +838,203 @@ pub async fn advance_read(
     .execute(db)
     .await?;
     Ok(())
+}
+
+struct DirectRow {
+    id: Uuid,
+    peer_id: Uuid,
+    peer_username: String,
+    unread: i64,
+}
+
+pub async fn find_named_user(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+) -> sqlx::Result<Option<DirectUser>> {
+    sqlx::query_as!(
+        DirectUser,
+        "SELECT id, username FROM users WHERE id = $1",
+        id,
+    )
+    .fetch_optional(db)
+    .await
+}
+
+pub async fn find_named_user_by_username(
+    db: impl PgExecutor<'_>,
+    username: &str,
+) -> sqlx::Result<Option<DirectUser>> {
+    sqlx::query_as!(
+        DirectUser,
+        "SELECT id, username FROM users WHERE lower(username) = lower($1)",
+        username,
+    )
+    .fetch_optional(db)
+    .await
+}
+
+pub async fn is_recipient(
+    db: impl PgExecutor<'_>,
+    channel_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<bool> {
+    let row = sqlx::query!(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM channel_recipients
+            WHERE channel_id = $1 AND user_id = $2
+        ) AS "member!"
+        "#,
+        channel_id,
+        user_id,
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(row.member)
+}
+
+/// Один и тот же диалог для пары. Транзакция держит блокировку, чтобы два
+/// одновременных открытия не создали два канала.
+pub async fn open_direct_channel(
+    db: &PgPool,
+    user_id: Uuid,
+    peer_id: Uuid,
+) -> sqlx::Result<(Uuid, bool)> {
+    let mut tx = db.begin().await?;
+    let (first, second) = if user_id < peer_id {
+        (user_id, peer_id)
+    } else {
+        (peer_id, user_id)
+    };
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("{first}/{second}"))
+        .execute(&mut *tx)
+        .await?;
+    if let Some(existing) = find_direct(&mut *tx, user_id, peer_id).await? {
+        tx.commit().await?;
+        return Ok((existing.id, false));
+    }
+    let id = Uuid::now_v7();
+    sqlx::query!(
+        r#"
+        INSERT INTO channels (id, guild_id, kind, name, position)
+        VALUES ($1, $2, 'dm', '', 0)
+        "#,
+        id,
+        None::<Uuid>,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"
+        INSERT INTO channel_recipients (channel_id, user_id)
+        VALUES ($1, $2), ($1, $3)
+        "#,
+        id,
+        user_id,
+        peer_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((id, true))
+}
+
+async fn find_direct(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    peer_id: Uuid,
+) -> sqlx::Result<Option<Channel>> {
+    sqlx::query_as!(
+        Channel,
+        r#"
+        SELECT c.id, c.guild_id, c.kind, c.name, c.position
+        FROM channels c
+        JOIN channel_recipients mine ON mine.channel_id = c.id AND mine.user_id = $1
+        JOIN channel_recipients theirs ON theirs.channel_id = c.id AND theirs.user_id = $2
+        WHERE c.kind = 'dm'
+          AND (SELECT COUNT(*) FROM channel_recipients r WHERE r.channel_id = c.id) = 2
+        LIMIT 1
+        "#,
+        user_id,
+        peer_id,
+    )
+    .fetch_optional(db)
+    .await
+}
+
+pub async fn list_directs(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<DirectChannel>> {
+    let rows = sqlx::query_as!(
+        DirectRow,
+        r#"
+        SELECT c.id,
+               u.id AS peer_id,
+               u.username AS peer_username,
+               (
+                   SELECT COUNT(m.id) FILTER (
+                       WHERE m.deleted_at IS NULL
+                         AND m.author_id <> $1
+                         AND (
+                             rs.last_read_message_id IS NULL
+                             OR m.id > rs.last_read_message_id
+                         )
+                   )
+                   FROM messages m
+                   LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1
+                   WHERE m.channel_id = c.id
+               ) AS "unread!"
+        FROM channels c
+        JOIN channel_recipients mine ON mine.channel_id = c.id AND mine.user_id = $1
+        JOIN channel_recipients theirs ON theirs.channel_id = c.id AND theirs.user_id <> $1
+        JOIN users u ON u.id = theirs.user_id
+        WHERE c.kind = 'dm'
+        ORDER BY COALESCE(
+            (
+                SELECT MAX(m.created_at)
+                FROM messages m
+                WHERE m.channel_id = c.id AND m.deleted_at IS NULL
+            ),
+            c.created_at
+        ) DESC, c.id DESC
+        "#,
+        user_id,
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| DirectChannel {
+            id: row.id,
+            peer: DirectUser {
+                id: row.peer_id,
+                username: row.peer_username,
+            },
+            unread: row.unread,
+        })
+        .collect())
+}
+
+pub async fn mention_recipients(
+    db: impl PgExecutor<'_>,
+    channel_id: Uuid,
+    names: &[String],
+) -> sqlx::Result<Vec<Uuid>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT u.id
+        FROM channel_recipients r
+        JOIN users u ON u.id = r.user_id
+        WHERE r.channel_id = $1 AND lower(u.username) = ANY($2)
+        "#,
+        channel_id,
+        names,
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|row| row.id).collect())
 }
 
 pub async fn search_messages(

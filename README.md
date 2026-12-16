@@ -285,6 +285,8 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | GET | `/users/@me` | текущий пользователь, `Authorization: Bearer <access_token>` |
 | POST | `/guilds` | `{name}` → гильдия, создатель становится владельцем |
 | GET | `/guilds` | гильдии текущего пользователя |
+| GET | `/dms` | личные диалоги: собеседник и число непрочитанных |
+| POST | `/dms` | `{username}` → открыть диалог с пользователем или вернуть уже открытый |
 | POST | `/guilds/join` | `{invite_code}` → вступить (повторно — тот же ответ) |
 | GET | `/guilds/{guild_id}` | одна гильдия, только для участника |
 | GET, POST | `/guilds/{guild_id}/channels` | каналы; создать может тот, у кого `MANAGE_CHANNELS` |
@@ -304,7 +306,7 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 ## Структура
 
 ```
-web/                  клиент (React, Vite): вход, серверы, каналы, сообщения
+web/                  клиент (React, Vite): вход, серверы, каналы, личные диалоги, сообщения
 crates/server/        HTTP API
   config/             default.toml, production.toml
   src/
