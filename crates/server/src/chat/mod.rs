@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-pub(crate) use routes::{ApiDoc, channel_router, guild_router};
+pub(crate) use routes::{ApiDoc, channel_router, direct_router, guild_router};
 pub(crate) use service::{may_type, readable_channel, watch_channel};
 
 /// Канал виден, история читается.
@@ -60,7 +60,7 @@ pub struct Guild {
     pub created_at: DateTime<Utc>,
 }
 
-/// Канал гильдии. `guild_id = null` зарезервирован под личные сообщения.
+/// Канал гильдии или личный диалог (`kind = dm`, `guild_id = null`).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Channel {
     pub id: Uuid,
@@ -102,6 +102,21 @@ pub struct Reaction {
 pub struct Mention {
     pub user_id: Uuid,
     pub username: String,
+}
+
+/// Участник личного диалога. Почта сюда не попадает.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DirectUser {
+    pub id: Uuid,
+    pub username: String,
+}
+
+/// Личный диалог текущего пользователя с одним собеседником.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DirectChannel {
+    pub id: Uuid,
+    pub peer: DirectUser,
+    pub unread: i64,
 }
 
 /// Сообщение, которое ещё не удалено. Удалённые в выдачу не попадают.

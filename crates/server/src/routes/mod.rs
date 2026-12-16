@@ -14,6 +14,7 @@ pub fn router() -> Router<AppState> {
         .nest("/users", users::router())
         .nest("/guilds", chat::guild_router())
         .nest("/channels", chat::channel_router())
+        .nest("/dms", chat::direct_router())
         .route("/openapi.json", get(openapi::spec))
         .fallback(|| async { AppError::NotFound })
 }

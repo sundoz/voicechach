@@ -14,6 +14,7 @@ export default defineConfig({
       "/health": "http://127.0.0.1:8080",
       "/guilds": "http://127.0.0.1:8080",
       "/channels": "http://127.0.0.1:8080",
+      "/dms": "http://127.0.0.1:8080",
       "/openapi.json": "http://127.0.0.1:8080",
       "/ws": { target: "http://127.0.0.1:8080", ws: true },
       // Подписанная ссылка указывает на этот origin, чтобы PUT не упирался в CORS.

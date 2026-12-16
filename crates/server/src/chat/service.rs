@@ -6,9 +6,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    Access, Attachment, Channel, EVERYONE_PERMISSIONS, EVERYONE_ROLE, Guild, KNOWN_PERMISSIONS,
-    MANAGE_CHANNELS, MANAGE_MESSAGES, MANAGE_ROLES, Message, MessagePage, Role, SEND_MESSAGES,
-    Unread, VIEW_CHANNEL, repo,
+    Access, Attachment, Channel, DirectChannel, DirectUser, EVERYONE_PERMISSIONS, EVERYONE_ROLE,
+    Guild, KNOWN_PERMISSIONS, MANAGE_CHANNELS, MANAGE_MESSAGES, MANAGE_ROLES, Message, MessagePage,
+    Role, SEND_MESSAGES, Unread, VIEW_CHANNEL, repo,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -250,8 +250,7 @@ pub async fn create_message(
     if !attachment_ids.is_empty() {
         confirm_uploads(db, store, channel_id, user_id, attachment_ids).await?;
     }
-    let guild_id = channel.guild_id.ok_or(AppError::NotFound)?;
-    let mentioned = mentioned_members(db, guild_id, &content).await?;
+    let mentioned = mentioned_users(db, &channel, &content).await?;
     let id = Uuid::now_v7();
     let mut tx = db.begin().await?;
     repo::insert_message(
@@ -292,8 +291,7 @@ pub async fn update_message(
     }
     let has_file = repo::message_has_attachment(db, message_id).await?;
     let content = clean_content(content, has_file)?;
-    let guild_id = channel.guild_id.ok_or(AppError::NotFound)?;
-    let mentioned = mentioned_members(db, guild_id, &content).await?;
+    let mentioned = mentioned_users(db, &channel, &content).await?;
     let mut tx = db.begin().await?;
     repo::update_message(&mut *tx, message_id, &content).await?;
     repo::replace_mentions(&mut tx, message_id, &mentioned).await?;
@@ -340,8 +338,19 @@ pub(crate) async fn readable_channel(
     let channel = repo::find_channel(db, channel_id)
         .await?
         .ok_or(AppError::NotFound)?;
+    if channel.kind == "dm" {
+        if !repo::is_recipient(db, channel.id, user_id).await? {
+            return Err(AppError::NotFound);
+        }
+        return Ok((
+            channel,
+            Access {
+                is_owner: false,
+                permissions: VIEW_CHANNEL | SEND_MESSAGES,
+            },
+        ));
+    }
     let Some(guild_id) = channel.guild_id else {
-        // Личные сообщения ещё без API: чужому каналу не подтверждаем, что он есть.
         return Err(AppError::NotFound);
     };
     let access = require_member(db, guild_id, user_id).await?;
@@ -350,7 +359,7 @@ pub(crate) async fn readable_channel(
 }
 
 fn text_only(channel: &Channel) -> AppResult<()> {
-    if channel.kind == "text" {
+    if channel.kind == "text" || channel.kind == "dm" {
         Ok(())
     } else {
         Err(AppError::BadRequest(
@@ -509,6 +518,39 @@ pub async fn remove_reaction(
     load_message(db, store, channel_id, message_id).await
 }
 
+pub struct OpenedDirect {
+    pub channel: DirectChannel,
+    pub users: Vec<DirectUser>,
+    pub created: bool,
+}
+
+pub async fn list_directs(db: &PgPool, user_id: Uuid) -> AppResult<Vec<DirectChannel>> {
+    Ok(repo::list_directs(db, user_id).await?)
+}
+
+pub async fn open_direct(db: &PgPool, user_id: Uuid, username: &str) -> AppResult<OpenedDirect> {
+    let me = repo::find_named_user(db, user_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let peer = repo::find_named_user_by_username(db, username)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if peer.id == me.id {
+        return Err(AppError::BadRequest("cannot message yourself".into()));
+    }
+    let (channel_id, created) = repo::open_direct_channel(db, me.id, peer.id).await?;
+    let channel = repo::list_directs(db, me.id)
+        .await?
+        .into_iter()
+        .find(|item| item.id == channel_id)
+        .ok_or(AppError::NotFound)?;
+    Ok(OpenedDirect {
+        channel,
+        users: vec![me, peer],
+        created,
+    })
+}
+
 pub async fn list_unreads(db: &PgPool, user_id: Uuid, guild_id: Uuid) -> AppResult<Vec<Unread>> {
     let access = require_member(db, guild_id, user_id).await?;
     require(&access, VIEW_CHANNEL)?;
@@ -637,12 +679,17 @@ async fn hydrate(db: &PgPool, store: Option<&Store>, messages: &mut [Message]) -
     Ok(())
 }
 
-async fn mentioned_members(db: &PgPool, guild_id: Uuid, content: &str) -> AppResult<Vec<Uuid>> {
+async fn mentioned_users(db: &PgPool, channel: &Channel, content: &str) -> AppResult<Vec<Uuid>> {
     let names = mention_names(content);
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(repo::mention_members(db, guild_id, &names).await?)
+    let ids = if let Some(guild_id) = channel.guild_id {
+        repo::mention_members(db, guild_id, &names).await?
+    } else {
+        repo::mention_recipients(db, channel.id, &names).await?
+    };
+    Ok(ids)
 }
 
 fn mention_names(content: &str) -> Vec<String> {

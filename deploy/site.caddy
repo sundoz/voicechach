@@ -12,7 +12,7 @@
 		respond "not found" 404
 	}
 
-	@api path /auth /auth/* /users /users/* /guilds /guilds/* /channels /channels/* /health /health/* /openapi.json
+	@api path /auth /auth/* /users /users/* /guilds /guilds/* /channels /channels/* /dms /dms/* /health /health/* /openapi.json
 	handle @api {
 		reverse_proxy server:8080
 	}

@@ -295,6 +295,7 @@ where
             typing.user_id != user.id && channels.contains(&typing.channel_id)
         }
         Dispatch::PresenceUpdate(presence) => presence.user_id != user.id,
+        Dispatch::DirectOpen(opened) => opened.users.iter().any(|person| person.id == user.id),
     };
     if !mine {
         return true;

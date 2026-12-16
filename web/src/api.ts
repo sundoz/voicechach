@@ -219,6 +219,17 @@ export async function restore(): Promise<User | null> {
   }
 }
 
+export type DirectUser = {
+  id: string;
+  username: string;
+};
+
+export type DirectChannel = {
+  id: string;
+  peer: DirectUser;
+  unread: number;
+};
+
 export type Guild = {
   id: string;
   name: string;
@@ -279,6 +290,14 @@ export type MessagePage = {
 
 export function listGuilds(): Promise<Guild[]> {
   return request<Guild[]>("/guilds");
+}
+
+export function listDms(): Promise<DirectChannel[]> {
+  return request<DirectChannel[]>("/dms");
+}
+
+export function openDm(username: string): Promise<DirectChannel> {
+  return request<DirectChannel>("/dms", { body: { username } });
 }
 
 export function createGuild(name: string): Promise<Guild> {
@@ -426,6 +445,7 @@ export function explain(error: unknown): string {
     forbidden: "недостаточно прав",
     "too many requests": "слишком часто, подождите",
     "not found": "не найдено",
+    "cannot message yourself": "себе написать нельзя",
     "validation failed": "проверьте поля формы",
     "content must be 1..=2000 characters": "сообщение: от 1 до 2000 символов",
     "service unavailable: file storage is disabled": "хранилище файлов не настроено",
