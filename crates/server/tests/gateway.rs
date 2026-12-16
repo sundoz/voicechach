@@ -260,6 +260,45 @@ async fn events_cross_a_second_instance(pool: PgPool) {
     assert_eq!(created["event"], "MESSAGE_CREATE");
     assert_eq!(created["data"]["content"], "с другого инстанса");
 
+    // После отзыва доступа следующий кадр у Боба должен быть presence,
+    // а не сообщение, опубликованное перед отключением Алисы.
+    let roles = authed(
+        &app_b,
+        "GET",
+        &format!("/guilds/{guild_id}/roles"),
+        None,
+        &alice_token,
+    )
+    .await;
+    let everyone = roles
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "@everyone")
+        .unwrap();
+    let everyone_id = everyone["id"].as_str().unwrap();
+
+    let muted = authed(
+        &app_b,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{everyone_id}"),
+        Some(json!({"permissions": 0})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(muted.status, StatusCode::OK, "{}", muted.body);
+
+    let hidden = authed(
+        &app_b,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "после отзыва доступа"})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(hidden.status, StatusCode::CREATED, "{}", hidden.body);
+
     drop(alice_a);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut probe = dial(addr_b).await;

@@ -1,13 +1,13 @@
 //! Рассылка и presence через Redis. Несколько процессов подписываются на один
 //! канал, локальный `broadcast` только раздаёт кадры сокетам этого процесса.
 //!
-//! Упавший процесс не вызывает `leave`. Счётчик соединения остаётся, пока
-//! кто-то снова не зайдёт и не выйдет: отдельной уборки по таймауту нет.
+//! Упавший процесс не вызывает `leave`. Лишняя единица в счётчике
+//! сохраняется и после повторного входа. Уборки по таймауту нет.
 
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::Context;
@@ -45,8 +45,9 @@ return '0'
 const TAKE_SRC: &str = r#"
 local capacity = tonumber(ARGV[1])
 local per_ms = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local cost = tonumber(ARGV[4])
+local clock = redis.call('TIME')
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+local cost = 1
 local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
 local tokens = tonumber(data[1])
 local ts = tonumber(data[2])
@@ -54,10 +55,8 @@ if tokens == nil or ts == nil then
   tokens = capacity
   ts = now
 end
+now = math.max(now, ts)
 local elapsed = now - ts
-if elapsed < 0 then
-  elapsed = 0
-end
 tokens = math.min(capacity, tokens + elapsed * per_ms)
 local ok = 0
 if tokens >= cost then
@@ -65,7 +64,7 @@ if tokens >= cost then
   ok = 1
 end
 redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'ts', tostring(now))
-redis.call('PEXPIRE', KEYS[1], '120000')
+redis.call('PEXPIRE', KEYS[1], math.ceil(capacity / per_ms))
 return ok
 "#;
 
@@ -236,18 +235,11 @@ impl Hub {
         if capacity == 0 || per_minute == 0 {
             return Ok(());
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
         let per_ms = format!("{}", per_minute as f64 / 60_000.0);
         let key = self.limit_key(bucket);
         let mut conn = self.commands.clone();
         let mut call = TAKE.key(&key);
-        call.arg(capacity.to_string())
-            .arg(&per_ms)
-            .arg(now.to_string())
-            .arg("1");
+        call.arg(capacity.to_string()).arg(&per_ms);
         let ok: i64 = call
             .invoke_async(&mut conn)
             .await
@@ -326,4 +318,35 @@ async fn subscribe_once(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slow_bucket_survives_until_refill() {
+        let settings = crate::config::Settings::load().unwrap();
+        let hub = Hub::connect(
+            &settings.redis.url,
+            &Uuid::now_v7().to_string(),
+            &settings.rate_limit,
+        )
+        .await
+        .unwrap();
+        for _ in 0..3 {
+            hub.take("slow", 3, 1).await.unwrap();
+        }
+        assert!(matches!(
+            hub.take("slow", 3, 1).await,
+            Err(AppError::RateLimited)
+        ));
+        let ttl: i64 = hub
+            .commands
+            .clone()
+            .pttl(hub.limit_key("slow"))
+            .await
+            .unwrap();
+        assert!((170_000..=180_001).contains(&ttl), "ttl={ttl}");
+    }
 }

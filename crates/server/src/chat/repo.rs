@@ -216,9 +216,19 @@ pub async fn find_by_invite(
     .await
 }
 
+/// Все изменения ролей гильдии берут одну блокировку до чтения прав.
+/// NO KEY UPDATE совместима с проверками внешних ключей при входе в гильдию.
+pub async fn lock_roles(db: &mut sqlx::PgConnection, guild_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT id FROM guilds WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(guild_id)
+        .fetch_optional(db)
+        .await?;
+    Ok(())
+}
+
 /// `None`, если пользователь не участник. Иначе владелец он или нет и сумма прав ролей.
 pub async fn member_access(
-    db: &PgPool,
+    db: &mut sqlx::PgConnection,
     guild_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<Access>> {
@@ -232,7 +242,7 @@ pub async fn member_access(
         guild_id,
         user_id,
     )
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
     let Some(member) = member else {
         return Ok(None);

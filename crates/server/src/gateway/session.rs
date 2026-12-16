@@ -120,7 +120,7 @@ pub async fn run(socket: WebSocket, state: AppState) {
             event = events.recv() => {
                 match event {
                     Ok(event) => {
-                        if !deliver(&mut sink, &user, &channels, event).await {
+                        if !deliver(&mut sink, &state, &user, &channels, event).await {
                             break;
                         }
                     }
@@ -282,24 +282,42 @@ where
     }
 }
 
-async fn deliver<S>(sink: &mut S, user: &User, channels: &HashSet<Uuid>, event: Dispatch) -> bool
+async fn deliver<S>(
+    sink: &mut S,
+    state: &AppState,
+    user: &User,
+    channels: &HashSet<Uuid>,
+    event: Dispatch,
+) -> bool
 where
     S: Sink<Message, Error = axum::Error> + Unpin,
 {
-    let mine = match &event {
+    // Права могли измениться на другом экземпляре после подписки.
+    let channel_id = match &event {
         Dispatch::MessageCreate(message) | Dispatch::MessageUpdate(message) => {
-            channels.contains(&message.channel_id)
+            Some(message.channel_id)
         }
-        Dispatch::MessageDelete { channel_id, .. } => channels.contains(channel_id),
-        Dispatch::Typing(typing) => {
-            typing.user_id != user.id && channels.contains(&typing.channel_id)
+        Dispatch::MessageDelete { channel_id, .. } => Some(*channel_id),
+        Dispatch::Typing(typing) if typing.user_id != user.id => Some(typing.channel_id),
+        Dispatch::PresenceUpdate(presence) if presence.user_id != user.id => None,
+        Dispatch::DirectOpen(opened) if opened.users.iter().any(|person| person.id == user.id) => {
+            None
         }
-        Dispatch::PresenceUpdate(presence) => presence.user_id != user.id,
-        Dispatch::DirectOpen(opened) => opened.users.iter().any(|person| person.id == user.id),
-        Dispatch::AvatarUpdate(_) => true,
+        Dispatch::AvatarUpdate(_) => None,
+        _ => return true,
     };
-    if !mine {
-        return true;
+    if let Some(id) = channel_id {
+        if !channels.contains(&id) {
+            return true;
+        }
+        match watch_channel(&state.db, user.id, id).await {
+            Ok(_) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => return true,
+            Err(error) => {
+                tracing::warn!(%error, "websocket access check failed");
+                return false;
+            }
+        }
     }
     let mut value = serde_json::to_value(&event).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {

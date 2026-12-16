@@ -135,17 +135,28 @@ pub async fn create_role(
     name: &str,
     permissions: i64,
 ) -> AppResult<Role> {
-    let access = require_member(db, guild_id, user_id).await?;
+    let mut tx = db.begin().await?;
+    repo::lock_roles(&mut tx, guild_id).await?;
+    let access = require_member_on(&mut tx, guild_id, user_id).await?;
     require(&access, MANAGE_ROLES)?;
     let permissions = accepted_bits(&access, permissions)?;
     let name = clean_name(name, "name")?;
     if name == EVERYONE_ROLE {
         return Err(AppError::BadRequest("role name is reserved".into()));
     }
-    let position = repo::next_role_position(db, guild_id).await?;
-    repo::insert_role(db, Uuid::now_v7(), guild_id, &name, permissions, position)
-        .await
-        .map_err(map_role_name)
+    let position = repo::next_role_position(&mut *tx, guild_id).await?;
+    let role = repo::insert_role(
+        &mut *tx,
+        Uuid::now_v7(),
+        guild_id,
+        &name,
+        permissions,
+        position,
+    )
+    .await
+    .map_err(map_role_name)?;
+    tx.commit().await?;
+    Ok(role)
 }
 
 pub async fn update_role(
@@ -155,10 +166,12 @@ pub async fn update_role(
     role_id: Uuid,
     permissions: i64,
 ) -> AppResult<Role> {
-    let access = require_member(db, guild_id, user_id).await?;
+    let mut tx = db.begin().await?;
+    repo::lock_roles(&mut tx, guild_id).await?;
+    let access = require_member_on(&mut tx, guild_id, user_id).await?;
     require(&access, MANAGE_ROLES)?;
     let permissions = accepted_bits(&access, permissions)?;
-    let role = repo::find_role(db, guild_id, role_id)
+    let role = repo::find_role(&mut *tx, guild_id, role_id)
         .await?
         .ok_or(AppError::NotFound)?;
     // Новая маска уже не шире прав актёра. Без этой проверки он мог бы
@@ -166,9 +179,11 @@ pub async fn update_role(
     if role_is_stronger(&access, role.permissions) {
         return Err(AppError::Forbidden);
     }
-    repo::update_role_permissions(db, guild_id, role_id, permissions)
+    let updated = repo::update_role_permissions(&mut *tx, guild_id, role_id, permissions)
         .await?
-        .ok_or(AppError::NotFound)
+        .ok_or(AppError::NotFound)?;
+    tx.commit().await?;
+    Ok(updated)
 }
 
 pub async fn assign_role(
@@ -178,16 +193,19 @@ pub async fn assign_role(
     user_id: Uuid,
     role_id: Uuid,
 ) -> AppResult<()> {
-    let access = require_member(db, guild_id, actor_id).await?;
+    let mut tx = db.begin().await?;
+    repo::lock_roles(&mut tx, guild_id).await?;
+    let access = require_member_on(&mut tx, guild_id, actor_id).await?;
     require(&access, MANAGE_ROLES)?;
-    let role = repo::find_role(db, guild_id, role_id)
+    let role = repo::find_role(&mut *tx, guild_id, role_id)
         .await?
         .ok_or(AppError::NotFound)?;
     if role_is_stronger(&access, role.permissions) {
         return Err(AppError::Forbidden);
     }
-    require_member(db, guild_id, user_id).await?;
-    repo::assign_role(db, guild_id, user_id, role.id).await?;
+    require_member_on(&mut tx, guild_id, user_id).await?;
+    repo::assign_role(&mut *tx, guild_id, user_id, role.id).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -372,7 +390,16 @@ fn text_only(channel: &Channel) -> AppResult<()> {
 }
 
 async fn require_member(db: &PgPool, guild_id: Uuid, user_id: Uuid) -> AppResult<Access> {
-    repo::member_access(db, guild_id, user_id)
+    let mut conn = db.acquire().await?;
+    require_member_on(&mut conn, guild_id, user_id).await
+}
+
+async fn require_member_on(
+    conn: &mut sqlx::PgConnection,
+    guild_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<Access> {
+    repo::member_access(conn, guild_id, user_id)
         .await?
         .ok_or(AppError::NotFound)
 }

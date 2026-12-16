@@ -392,7 +392,7 @@ async fn permissions_follow_roles_and_invites(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn moderator_cannot_strip_a_stronger_role(pool: PgPool) {
-    let app = common::app(pool).await;
+    let app = common::app(pool.clone()).await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
     let alice_token = token(&alice);
@@ -478,6 +478,38 @@ async fn moderator_cannot_strip_a_stronger_role(pool: PgPool) {
     .await;
     assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
     assert_eq!(owner.body["permissions"], 0);
+
+    // Владелец усиливает роль, пока модератор пытается её назначить.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM guilds WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(guild_id.parse::<uuid::Uuid>().unwrap())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE roles SET permissions = $1 WHERE id = $2")
+        .bind(MANAGE_GUILD)
+        .bind(admin_id.parse::<uuid::Uuid>().unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    let path = format!("/guilds/{guild_id}/members/{bob_id}/roles");
+    let assign = authed(
+        &app,
+        "POST",
+        &path,
+        Some(json!({"role_id": admin_id})),
+        &bob_token,
+    );
+    tokio::pin!(assign);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut assign)
+            .await
+            .is_err()
+    );
+    tx.commit().await.unwrap();
+    let denied = assign.await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
