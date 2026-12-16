@@ -104,6 +104,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=edge
       - name: Render deploy compose
         run: bash deploy/render-config.sh
+      - name: Recover attachment and avatar into fresh volumes
+        run: python3 deploy/smoke.py --fresh-restore
+        timeout-minutes: 20
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
