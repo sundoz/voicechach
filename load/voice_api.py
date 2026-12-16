@@ -4,13 +4,18 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
-def post(path, token=None, **payload):
+def request(method, path, token=None, **payload):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = Request("http://127.0.0.1:8080" + path, json.dumps(payload).encode(), headers)
+    data = json.dumps(payload).encode() if method != "GET" else None
+    request = Request("http://127.0.0.1:8080" + path, data, headers, method=method)
     with urlopen(request, timeout=10) as response:
         return json.load(response)
+
+
+def post(path, token=None, **payload):
+    return request("POST", path, token, **payload)
 
 
 def register():
