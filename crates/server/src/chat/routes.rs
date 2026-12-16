@@ -722,7 +722,7 @@ async fn search_messages(
     Path(guild_id): Path<Uuid>,
     Query(query): Query<SearchQuery>,
 ) -> AppResult<Json<Vec<Message>>> {
-    state.gateway.allow_messages(user.id).await?;
+    state.gateway.allow_search(user.id).await?;
     Ok(Json(
         service::search(
             &state.db,

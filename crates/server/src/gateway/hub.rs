@@ -223,6 +223,15 @@ impl Hub {
         .await
     }
 
+    pub async fn allow_search(&self, user_id: Uuid) -> Result<(), AppError> {
+        self.take(
+            &format!("search:{user_id}"),
+            self.limits.search_burst,
+            self.limits.search_per_minute,
+        )
+        .await
+    }
+
     async fn take(&self, bucket: &str, capacity: u32, per_minute: u32) -> Result<(), AppError> {
         if capacity == 0 || per_minute == 0 {
             return Ok(());

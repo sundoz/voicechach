@@ -98,11 +98,19 @@ fn http_route(req: &Request) -> String {
     }
 }
 
+fn counted_route(route: &str) -> bool {
+    // Скрейп и проверки здоровья быстрые и частые: они разбавляют долю 5xx и p95.
+    route != "/metrics" && !route.starts_with("/health/")
+}
+
 async fn record_http(req: Request, next: Next) -> Response {
     let method = req.method().as_str().to_owned();
     let route = http_route(&req);
     let started = Instant::now();
     let response = next.run(req).await;
+    if !counted_route(&route) {
+        return response;
+    }
     let status = response.status().as_u16().to_string();
     metrics::counter!(
         telemetry::HTTP_REQUESTS,

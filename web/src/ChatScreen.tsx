@@ -68,6 +68,7 @@ export function ChatScreen({
   const channelRef = useRef<string | null>(null);
   const gatewayRef = useRef<Gateway | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
   const guildRef = useRef<string | null>(null);
   const textChannelsRef = useRef<Set<string>>(new Set());
   const scrollMode = useRef<ScrollMode>("bottom");
@@ -77,6 +78,7 @@ export function ChatScreen({
   const channel = channels.find((item) => item.id === channelId) ?? null;
   channelRef.current = channelId;
   guildRef.current = guildId;
+  messagesRef.current = messages;
 
   function claim(): () => boolean {
     const mine = ++ticket.current;
@@ -161,8 +163,46 @@ export function ChatScreen({
 
   useEffect(() => {
     const timers = new Set<number>();
+    let sawOffline = false;
     const gateway = connectGateway({
-      onStatus: setSocket,
+      onStatus: (status) => {
+        setSocket(status);
+        if (status === "offline") sawOffline = true;
+        if (status !== "live" || !sawOffline) return;
+        sawOffline = false;
+        const guildIdNow = guildRef.current;
+        const channelIdNow = channelRef.current;
+        const stick = nearBottom(listRef.current);
+        const text = channelIdNow !== null && textChannelsRef.current.has(channelIdNow);
+        if (text && channelIdNow && stick) {
+          void listMessages(channelIdNow)
+            .then(async (page) => {
+              if (channelRef.current !== channelIdNow) return;
+              scrollMode.current = "bottom";
+              setMessages(page.messages.slice().reverse());
+              setNextBefore(page.next_before);
+              const newest = page.messages[0];
+              if (newest) {
+                await ackRead(channelIdNow, newest.id);
+                setUnreads((current) => ({ ...current, [channelIdNow]: 0 }));
+              }
+              if (!guildIdNow) return;
+              const counts = await listUnreads(guildIdNow);
+              if (guildRef.current !== guildIdNow) return;
+              setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
+              if (newest) setUnreads((current) => ({ ...current, [channelIdNow]: 0 }));
+            })
+            .catch(() => undefined);
+          return;
+        }
+        if (!guildIdNow) return;
+        void listUnreads(guildIdNow)
+          .then((counts) => {
+            if (guildRef.current !== guildIdNow) return;
+            setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
+          })
+          .catch(() => undefined);
+      },
       onReady: (presences) => setOnline(presenceMap(presences)),
       onPresence: (presence) => {
         setOnline((current) => applyPresence(current, presence));
@@ -183,11 +223,12 @@ export function ChatScreen({
       },
       onMessageCreate: (message) => {
         const open = message.channel_id === channelRef.current;
+        const stick = open && nearBottom(listRef.current);
         if (message.author_id !== user.id) {
-          if (open) {
+          if (stick) {
             void ackRead(message.channel_id, message.id).catch(() => undefined);
             setUnreads((current) => ({ ...current, [message.channel_id]: 0 }));
-          } else if (textChannelsRef.current.has(message.channel_id)) {
+          } else if (open || textChannelsRef.current.has(message.channel_id)) {
             setUnreads((current) => ({
               ...current,
               [message.channel_id]: (current[message.channel_id] ?? 0) + 1,
@@ -195,8 +236,6 @@ export function ChatScreen({
           }
         }
         if (!open) return;
-        const node = listRef.current;
-        const stick = !node || node.scrollHeight - node.scrollTop - node.clientHeight < 80;
         if (stick) scrollMode.current = "bottom";
         setMessages((current) =>
           current.some((item) => item.id === message.id) ? current : [...current, message],
@@ -643,7 +682,22 @@ export function ChatScreen({
             раньше
           </button>
         ) : null}
-        <div id="messages" className="col-scroll" ref={listRef}>
+        <div
+          id="messages"
+          className="col-scroll"
+          ref={listRef}
+          onScroll={() => {
+            const channelNow = channelRef.current;
+            const latest = messagesRef.current.at(-1);
+            if (!channelNow || !latest || !nearBottom(listRef.current)) return;
+            if ((unreads[channelNow] ?? 0) === 0) return;
+            void ackRead(channelNow, latest.id)
+              .then(() => {
+                setUnreads((current) => ({ ...current, [channelNow]: 0 }));
+              })
+              .catch(() => undefined);
+          }}
+        >
           {!channel ? (
             <p className="hint">Выберите канал.</p>
           ) : channel.kind === "voice" ? (
@@ -802,6 +856,11 @@ export function ChatScreen({
       </section>
     </div>
   );
+}
+
+function nearBottom(node: HTMLElement | null): boolean {
+  if (!node) return true;
+  return node.scrollHeight - node.scrollTop - node.clientHeight < 80;
 }
 
 function presenceMap(presences: Presence[]): Record<string, string> {
