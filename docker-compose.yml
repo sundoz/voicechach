@@ -1,5 +1,5 @@
 # Локальное окружение.
-#   docker compose up -d postgres redis   — только зависимости (сервер через cargo run)
+#   docker compose up -d postgres redis garage   — зависимости (сервер через cargo run)
 #   docker compose up --build             — всё, включая сервер
 services:
   postgres:
@@ -25,12 +25,37 @@ services:
       timeout: 3s
       retries: 10
 
+  # S3 для вложений. Бакет и ключ создаёт сам Garage при старте.
+  garage:
+    image: dxflrs/garage:v2.6.0
+    command:
+      - /garage
+      - --allow-world-readable-secrets
+      - "true"
+      - server
+      - --single-node
+      - --default-bucket
+    environment:
+      GARAGE_DEFAULT_ACCESS_KEY: voicechach
+      GARAGE_DEFAULT_SECRET_KEY: voicechachexample-secret-key-0123456789 # example
+      GARAGE_DEFAULT_BUCKET: voicechach
+    volumes:
+      - ./deploy/garage.toml:/etc/garage.toml:ro
+      - garagedata:/tmp/garage
+    ports: ["9000:9000"]
+
   server:
     build: .
     environment:
       APP__DATABASE__URL: postgres://voicechach:voicechach@postgres:5432/voicechach
       APP__REDIS__URL: redis://redis:6379
       APP__AUTH__JWT_SECRET: compose-dev-secret-change-me-0123456789abcdef
+      APP__STORAGE__ENDPOINT: http://localhost:5173
+      APP__STORAGE__INTERNAL_ENDPOINT: http://garage:9000
+      APP__STORAGE__BUCKET: voicechach
+      APP__STORAGE__REGION: us-east-1
+      APP__STORAGE__ACCESS_KEY: voicechach
+      APP__STORAGE__SECRET_KEY: voicechachexample-secret-key-0123456789 # example
       RUST_LOG: info,server=debug
     ports: ["8080:8080"]
     depends_on:
@@ -38,6 +63,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      garage:
+        condition: service_started
+    restart: on-failure
 
 volumes:
   pgdata:
+  garagedata:

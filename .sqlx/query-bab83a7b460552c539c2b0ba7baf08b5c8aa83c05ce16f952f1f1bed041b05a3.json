@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO read_states (user_id, channel_id, last_read_message_id)\n        VALUES ($1, $2, $3)\n        ON CONFLICT (user_id, channel_id) DO UPDATE\n        SET last_read_message_id = EXCLUDED.last_read_message_id\n        WHERE read_states.last_read_message_id < EXCLUDED.last_read_message_id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bab83a7b460552c539c2b0ba7baf08b5c8aa83c05ce16f952f1f1bed041b05a3"
+}

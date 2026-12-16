@@ -16,6 +16,27 @@ make check    # fmt + clippy + тесты
 
 Для запуска API и баз в Docker используйте `docker compose up --build`.
 
+## Файлы
+
+`make deps` поднимает ещё и Garage на порту 9000, бакет `voicechach`.
+Чтобы `make run` подписывал ссылки, задайте переменные. Публичный адрес —
+тот, который откроет браузер. Для Vite это сам клиент: прокси `/voicechach`
+отдаёт объект в Garage, и загрузка остаётся на том же origin.
+
+```bash
+export APP__STORAGE__ENDPOINT=http://127.0.0.1:5173
+export APP__STORAGE__INTERNAL_ENDPOINT=http://127.0.0.1:9000
+export APP__STORAGE__BUCKET=voicechach
+export APP__STORAGE__REGION=us-east-1
+export APP__STORAGE__ACCESS_KEY=voicechach
+export APP__STORAGE__SECRET_KEY=voicechachexample-secret-key-0123456789 # example
+```
+
+Без этих переменных чат работает, а `POST /channels/{id}/attachments` отвечает 503.
+В образ сервера те же значения уже подставлены: публичный URL указывает на Vite,
+проверка объекта идёт на `http://garage:9000`. Принимаются png, jpeg, gif, webp,
+txt и pdf до 8 МБ, не больше четырёх на сообщение.
+
 ## Голосовые каналы на локальном компьютере
 
 Для звонков запустите API с дополнительным файлом Compose и отдельно веб-клиент.

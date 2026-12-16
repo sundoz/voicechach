@@ -11,5 +11,6 @@ mod gateway;
 pub(crate) mod openapi;
 pub mod routes;
 pub mod state;
+mod storage;
 pub mod telemetry;
 pub mod users;

@@ -47,6 +47,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Start Garage
+        run: |
+          secret=voicechachexample-secret-key-0123456789 # example
+          docker run -d --name voicechach-garage -p 9000:9000 \
+            -v "$PWD/deploy/garage.toml:/etc/garage.toml:ro" \
+            -e GARAGE_DEFAULT_ACCESS_KEY=voicechach \
+            -e GARAGE_DEFAULT_SECRET_KEY="$secret" \
+            -e GARAGE_DEFAULT_BUCKET=voicechach \
+            dxflrs/garage:v2.6.0 \
+            /garage --allow-world-readable-secrets true server --single-node --default-bucket
+          for _ in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9000 || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs voicechach-garage
+          exit 1
       - run: cargo test --all
       - uses: actions/setup-node@v4
         with:

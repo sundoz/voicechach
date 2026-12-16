@@ -3,6 +3,8 @@ import { VoiceRoom } from "./VoiceRoom";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
 import {
+  ackRead,
+  addReaction,
   createChannel,
   createGuild,
   deleteMessage,
@@ -12,8 +14,12 @@ import {
   listChannels,
   listGuilds,
   listMessages,
+  listUnreads,
   logout,
+  removeReaction,
+  searchMessages,
   sendMessage,
+  uploadAttachment,
   type Channel,
   type ChatMessage,
   type Guild,
@@ -51,18 +57,26 @@ export function ChatScreen({
   const [socket, setSocket] = useState<"connecting" | "live" | "offline">("connecting");
   const [online, setOnline] = useState<Record<string, string>>({});
   const [typing, setTyping] = useState<Record<string, string>>({});
+  const [unreads, setUnreads] = useState<Record<string, number>>({});
+  const [pending, setPending] = useState<{ id: string; name: string }[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<ChatMessage[] | null>(null);
 
   const busyRef = useRef(false);
   const ticket = useRef(0);
   const channelRef = useRef<string | null>(null);
   const gatewayRef = useRef<Gateway | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const guildRef = useRef<string | null>(null);
+  const textChannelsRef = useRef<Set<string>>(new Set());
   const scrollMode = useRef<ScrollMode>("bottom");
   const preserveHeight = useRef(0);
 
   const guild = guilds.find((item) => item.id === guildId) ?? null;
   const channel = channels.find((item) => item.id === channelId) ?? null;
   channelRef.current = channelId;
+  guildRef.current = guildId;
 
   function claim(): () => boolean {
     const mine = ++ticket.current;
@@ -97,16 +111,25 @@ export function ChatScreen({
     if (!still()) return;
     setChannelId(id);
     setEditingId(null);
+    setPending([]);
     scrollMode.current = "bottom";
     setMessages(page.messages.slice().reverse());
     setNextBefore(page.next_before);
+    const newest = page.messages[0];
+    if (newest) {
+      await ackRead(id, newest.id);
+      if (!still()) return;
+      setUnreads((current) => ({ ...current, [id]: 0 }));
+    }
   }
 
   async function showGuild(id: string, still: () => boolean): Promise<void> {
-    const nextChannels = await listChannels(id);
+    const [nextChannels, counts] = await Promise.all([listChannels(id), listUnreads(id)]);
     if (!still()) return;
     setGuildId(id);
+    setHits(null);
     setChannels(nextChannels);
+    setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
     const next = nextChannels.find((item) => item.kind === "text") ?? nextChannels[0];
     if (!next) {
       setChannelId(null);
@@ -159,7 +182,19 @@ export function ChatScreen({
         timers.add(timer);
       },
       onMessageCreate: (message) => {
-        if (message.channel_id !== channelRef.current) return;
+        const open = message.channel_id === channelRef.current;
+        if (message.author_id !== user.id) {
+          if (open) {
+            void ackRead(message.channel_id, message.id).catch(() => undefined);
+            setUnreads((current) => ({ ...current, [message.channel_id]: 0 }));
+          } else if (textChannelsRef.current.has(message.channel_id)) {
+            setUnreads((current) => ({
+              ...current,
+              [message.channel_id]: (current[message.channel_id] ?? 0) + 1,
+            }));
+          }
+        }
+        if (!open) return;
         const node = listRef.current;
         const stick = !node || node.scrollHeight - node.scrollTop - node.clientHeight < 80;
         if (stick) scrollMode.current = "bottom";
@@ -176,6 +211,15 @@ export function ChatScreen({
         setMessages((current) => current.filter((item) => item.id !== id));
       },
       onLagged: (channelId) => {
+        const guildIdNow = guildRef.current;
+        if (guildIdNow) {
+          void listUnreads(guildIdNow)
+            .then((counts) => {
+              if (guildRef.current !== guildIdNow) return;
+              setUnreads(Object.fromEntries(counts.map((item) => [item.channel_id, item.count])));
+            })
+            .catch(() => undefined);
+        }
         void listMessages(channelId)
           .then((page) => {
             if (channelRef.current !== channelId) return;
@@ -199,6 +243,12 @@ export function ChatScreen({
     const id = channel?.kind === "text" ? channel.id : null;
     gatewayRef.current?.subscribe(id);
   }, [user.id, channel?.id, channel?.kind]);
+
+  useEffect(() => {
+    const ids = channels.filter((item) => item.kind === "text").map((item) => item.id);
+    textChannelsRef.current = new Set(ids);
+    gatewayRef.current?.watch(ids);
+  }, [channels]);
 
   useLayoutEffect(() => {
     const node = listRef.current;
@@ -258,16 +308,23 @@ export function ChatScreen({
     event.preventDefault();
     if (!channelId) return;
     const content = draft;
+    const files = pending;
     const target = channelId;
+    if (!content.trim() && files.length === 0) return;
     await run(async () => {
       const still = claim();
-      const created = await sendMessage(target, content);
+      const created = await sendMessage(
+        target,
+        content,
+        files.map((file) => file.id),
+      );
       if (!still() || channelRef.current !== target) return;
       scrollMode.current = "bottom";
       setMessages((current) =>
         current.some((item) => item.id === created.id) ? current : [...current, created],
       );
       setDraft("");
+      setPending([]);
     });
   }
 
@@ -307,6 +364,50 @@ export function ChatScreen({
       scrollMode.current = "preserve";
       setMessages((current) => [...page.messages.slice().reverse(), ...current]);
       setNextBefore(page.next_before);
+    });
+  }
+
+  async function submitSearch(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!guildId) return;
+    const q = query.trim();
+    const target = guildId;
+    await run(async () => {
+      const found = await searchMessages(target, q);
+      if (guildRef.current !== target) return;
+      setHits(found);
+    });
+  }
+
+  async function pickFile(file: File | undefined): Promise<void> {
+    if (!file || !channelId || pending.length >= 4) return;
+    const target = channelId;
+    setUploading(true);
+    setError("");
+    try {
+      const uploaded = await uploadAttachment(target, file);
+      if (channelRef.current !== target) return;
+      setPending((current) => (current.length >= 4 ? current : [...current, uploaded]));
+    } catch (cause) {
+      setError(explain(cause));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function toggleReaction(message: ChatMessage, emoji: string): Promise<void> {
+    if (!channelId) return;
+    const mine = message.reactions?.some(
+      (item) => item.emoji === emoji && item.users.includes(user.id),
+    );
+    const target = channelId;
+    await run(async () => {
+      const still = claim();
+      const updated = mine
+        ? await removeReaction(target, message.id, emoji)
+        : await addReaction(target, message.id, emoji);
+      if (!still() || channelRef.current !== target) return;
+      setMessages((current) => current.map((item) => (item.id === updated.id ? updated : item)));
     });
   }
 
@@ -435,7 +536,11 @@ export function ChatScreen({
                 }}
               >
                 {item.name}
-                {item.kind === "voice" ? <span className="kind">голос</span> : null}
+                {item.kind === "voice" ? (
+                  <span className="kind">голос</span>
+                ) : (unreads[item.id] ?? 0) > 0 ? (
+                  <span className="unread">{unreads[item.id]}</span>
+                ) : null}
               </button>
             ))
           )}
@@ -472,11 +577,61 @@ export function ChatScreen({
       </aside>
       <section className="col thread">
         <div className="thread-head">
-          <h1>
-            {channel ? (channel.kind === "voice" ? `${channel.name} · голос` : channel.name) : "Канал"}
-          </h1>
-          {liveLine ? <p className="live-line">{liveLine}</p> : null}
+          <div className="thread-title">
+            <h1>
+              {channel ? (channel.kind === "voice" ? `${channel.name} · голос` : channel.name) : "Канал"}
+            </h1>
+            {liveLine ? <p className="live-line">{liveLine}</p> : null}
+          </div>
+          {guild && channel?.kind === "text" ? (
+            <form
+              className="search"
+              onSubmit={(event) => {
+                void submitSearch(event);
+              }}
+            >
+              <input
+                value={query}
+                maxLength={80}
+                placeholder="поиск"
+                aria-label="поиск"
+                autoComplete="off"
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <button type="submit" disabled={busy || query.trim().length < 2}>
+                найти
+              </button>
+            </form>
+          ) : null}
         </div>
+        {hits ? (
+          <div className="hits">
+            <div className="hits-head">
+              <p>{hits.length === 0 ? "Ничего не нашлось." : `Найдено: ${hits.length}`}</p>
+              <button type="button" onClick={() => setHits(null)}>
+                закрыть
+              </button>
+            </div>
+            {hits.map((hit) => (
+              <button
+                key={hit.id}
+                type="button"
+                className="hit"
+                onClick={() => {
+                  const next = channels.find((item) => item.id === hit.channel_id);
+                  if (!next) return;
+                  const still = claim();
+                  void showChannel(next.id, next.kind, still).catch((cause: unknown) => {
+                    if (still()) setError(explain(cause));
+                  });
+                }}
+              >
+                <strong>{hit.author_username}</strong>
+                <span>{hit.content || hit.attachments?.[0]?.filename || "вложение"}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
         {nextBefore ? (
           <button
             className="older"
@@ -529,7 +684,34 @@ export function ChatScreen({
                     </div>
                   </form>
                 ) : (
-                  <p className="msg-body">{message.content}</p>
+                  <MessageBody message={message} />
+                )}
+                {editingId === message.id ? null : (
+                  <div className="reactions">
+                    {REACTION_CHOICES.map((emoji) => {
+                      const count =
+                        message.reactions?.find((item) => item.emoji === emoji)?.users.length ?? 0;
+                      const mine = message.reactions?.some(
+                        (item) => item.emoji === emoji && item.users.includes(user.id),
+                      );
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          className={mine ? "on" : undefined}
+                          aria-label={`реакция ${emoji}`}
+                          aria-pressed={mine === true}
+                          disabled={busy}
+                          onClick={() => {
+                            void toggleReaction(message, emoji);
+                          }}
+                        >
+                          {emoji}
+                          {count > 0 ? <span>{count}</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
                 {message.author_id === user.id && editingId !== message.id ? (
                   <div className="msg-actions">
@@ -566,22 +748,56 @@ export function ChatScreen({
               void submitMessage(event);
             }}
           >
+            <label className="file">
+              файл
+              <input
+                type="file"
+                aria-label="файл"
+                accept="image/png,image/jpeg,image/gif,image/webp,text/plain,application/pdf,.txt,.pdf"
+                disabled={busy || uploading || pending.length >= 4}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  void pickFile(file);
+                }}
+              />
+            </label>
             <input
               maxLength={2000}
               placeholder="сообщение"
               aria-label="сообщение"
               autoComplete="off"
-              required
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);
                 if (event.target.value.trim()) gatewayRef.current?.typing();
               }}
             />
-            <button className="submit" type="submit" disabled={busy}>
+            <button
+              className="submit"
+              type="submit"
+              disabled={busy || uploading || (!draft.trim() && pending.length === 0)}
+            >
               отправить
             </button>
           </form>
+        ) : null}
+        {channel?.kind === "text" && (pending.length > 0 || uploading) ? (
+          <ul className="pending">
+            {uploading ? <li>загрузка…</li> : null}
+            {pending.map((file) => (
+              <li key={file.id}>
+                {file.name}
+                <button
+                  type="button"
+                  aria-label={`убрать ${file.name}`}
+                  onClick={() => setPending((current) => current.filter((item) => item.id !== file.id))}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
         ) : null}
       </section>
     </div>
@@ -603,4 +819,39 @@ function formatTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString("ru-RU");
+}
+
+const REACTION_CHOICES = ["👍", "❤️", "😂"];
+
+function MessageBody({ message }: { message: ChatMessage }) {
+  const names = new Set((message.mentions ?? []).map((item) => item.username.toLowerCase()));
+  const parts = message.content.split(/(@[A-Za-z0-9_.]{3,32})/g);
+  return (
+    <>
+      {message.content ? (
+        <p className="msg-body">
+          {parts.map((part, index) =>
+            part.startsWith("@") && names.has(part.slice(1).toLowerCase()) ? (
+              <mark key={index} className="mention">
+                {part}
+              </mark>
+            ) : (
+              <span key={index}>{part}</span>
+            ),
+          )}
+        </p>
+      ) : null}
+      {(message.attachments ?? []).map((file) =>
+        file.content_type.startsWith("image/") && file.url ? (
+          <a key={file.id} className="attach" href={file.url} target="_blank" rel="noreferrer">
+            <img alt={file.filename} src={file.url} />
+          </a>
+        ) : (
+          <a key={file.id} className="attach" href={file.url || undefined} target="_blank" rel="noreferrer">
+            {file.filename}
+          </a>
+        ),
+      )}
+    </>
+  );
 }

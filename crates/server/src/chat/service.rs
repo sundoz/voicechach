@@ -6,15 +6,29 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    Access, Channel, EVERYONE_PERMISSIONS, EVERYONE_ROLE, Guild, KNOWN_PERMISSIONS,
+    Access, Attachment, Channel, EVERYONE_PERMISSIONS, EVERYONE_ROLE, Guild, KNOWN_PERMISSIONS,
     MANAGE_CHANNELS, MANAGE_MESSAGES, MANAGE_ROLES, Message, MessagePage, Role, SEND_MESSAGES,
-    VIEW_CHANNEL, repo,
+    Unread, VIEW_CHANNEL, repo,
 };
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    storage::Store,
+};
 
 const INVITE_ATTEMPTS: usize = 5;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
+const MAX_ATTACHMENTS: usize = 4;
+const MAX_ATTACHMENT_BYTES: i64 = 8 * 1024 * 1024;
+const SEARCH_LIMIT: i64 = 20;
+const CONTENT_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "text/plain",
+    "application/pdf",
+];
 
 pub async fn create_guild(db: &PgPool, owner_id: Uuid, name: &str) -> AppResult<Guild> {
     let name = clean_name(name, "name")?;
@@ -174,8 +188,15 @@ pub async fn assign_role(
     Ok(())
 }
 
+pub struct Compose<'a> {
+    pub content: &'a str,
+    pub reply_to: Option<Uuid>,
+    pub attachment_ids: &'a [Uuid],
+}
+
 pub async fn list_messages(
     db: &PgPool,
+    store: Option<&Store>,
     user_id: Uuid,
     channel_id: Uuid,
     before: Option<Uuid>,
@@ -191,6 +212,7 @@ pub async fn list_messages(
     } else {
         None
     };
+    hydrate(db, store, &mut messages).await?;
     Ok(MessagePage {
         messages,
         next_before,
@@ -199,48 +221,81 @@ pub async fn list_messages(
 
 pub async fn create_message(
     db: &PgPool,
+    store: Option<&Store>,
     user_id: Uuid,
     channel_id: Uuid,
-    content: &str,
-    reply_to: Option<Uuid>,
+    compose: Compose<'_>,
 ) -> AppResult<Message> {
     let (channel, access) = readable_channel(db, user_id, channel_id).await?;
     text_only(&channel)?;
     require(&access, SEND_MESSAGES)?;
-    let content = clean_content(content)?;
-    if let Some(reply_to) = reply_to
+    let attachment_ids = compose.attachment_ids;
+    if attachment_ids.len() > MAX_ATTACHMENTS {
+        return Err(AppError::BadRequest("too many attachments".into()));
+    }
+    if attachment_ids.len() != unique_count(attachment_ids) {
+        return Err(AppError::BadRequest("duplicate attachment".into()));
+    }
+    let content = clean_content(compose.content, !attachment_ids.is_empty())?;
+    if let Some(reply_to) = compose.reply_to
         && repo::find_message(db, channel_id, reply_to)
             .await?
             .is_none()
     {
         return Err(AppError::BadRequest("reply_to does not exist".into()));
     }
+    if !attachment_ids.is_empty() {
+        confirm_uploads(db, store, channel_id, user_id, attachment_ids).await?;
+    }
+    let guild_id = channel.guild_id.ok_or(AppError::NotFound)?;
+    let mentioned = mentioned_members(db, guild_id, &content).await?;
     let id = Uuid::now_v7();
-    repo::insert_message(db, id, channel_id, user_id, &content, reply_to).await?;
-    repo::find_message(db, channel_id, id)
-        .await?
-        .ok_or_else(|| AppError::Internal(anyhow!("inserted message disappeared")))
+    let mut tx = db.begin().await?;
+    repo::insert_message(
+        &mut *tx,
+        id,
+        channel_id,
+        user_id,
+        &content,
+        compose.reply_to,
+    )
+    .await?;
+    if !attachment_ids.is_empty() {
+        let claimed =
+            repo::claim_attachments(&mut *tx, id, channel_id, user_id, attachment_ids).await?;
+        if claimed != attachment_ids.len() as u64 {
+            return Err(AppError::BadRequest("attachment is already used".into()));
+        }
+    }
+    repo::replace_mentions(&mut tx, id, &mentioned).await?;
+    tx.commit().await?;
+    load_message(db, store, channel_id, id).await
 }
 
 pub async fn update_message(
     db: &PgPool,
+    store: Option<&Store>,
     user_id: Uuid,
     channel_id: Uuid,
     message_id: Uuid,
     content: &str,
 ) -> AppResult<Message> {
-    readable_channel(db, user_id, channel_id).await?;
+    let (channel, _) = readable_channel(db, user_id, channel_id).await?;
     let message = repo::find_message(db, channel_id, message_id)
         .await?
         .ok_or(AppError::NotFound)?;
     if message.author_id != user_id {
         return Err(AppError::Forbidden);
     }
-    let content = clean_content(content)?;
-    repo::update_message(db, message_id, &content).await?;
-    repo::find_message(db, channel_id, message_id)
-        .await?
-        .ok_or(AppError::NotFound)
+    let has_file = repo::message_has_attachment(db, message_id).await?;
+    let content = clean_content(content, has_file)?;
+    let guild_id = channel.guild_id.ok_or(AppError::NotFound)?;
+    let mentioned = mentioned_members(db, guild_id, &content).await?;
+    let mut tx = db.begin().await?;
+    repo::update_message(&mut *tx, message_id, &content).await?;
+    repo::replace_mentions(&mut tx, message_id, &mentioned).await?;
+    tx.commit().await?;
+    load_message(db, store, channel_id, message_id).await
 }
 
 pub async fn delete_message(
@@ -348,14 +403,298 @@ fn clean_name(name: &str, what: &str) -> AppResult<String> {
     Ok(name.to_owned())
 }
 
-fn clean_content(content: &str) -> AppResult<String> {
+fn clean_content(content: &str, allow_empty: bool) -> AppResult<String> {
     let content = content.trim();
-    if content.is_empty() || content.chars().count() > 2000 {
+    let len = content.chars().count();
+    if len > 2000 || (len == 0 && !allow_empty) {
         return Err(AppError::BadRequest(
             "content must be 1..=2000 characters".into(),
         ));
     }
     Ok(content.to_owned())
+}
+
+pub async fn prepare_attachment(
+    db: &PgPool,
+    store: Option<&Store>,
+    user_id: Uuid,
+    channel_id: Uuid,
+    filename: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> AppResult<(Uuid, String)> {
+    let store = store.ok_or_else(|| AppError::Unavailable("file storage is disabled".into()))?;
+    let (channel, access) = readable_channel(db, user_id, channel_id).await?;
+    text_only(&channel)?;
+    require(&access, SEND_MESSAGES)?;
+    let filename = clean_filename(filename)?;
+    let content_type = content_type.trim().to_ascii_lowercase();
+    if !CONTENT_TYPES.contains(&content_type.as_str()) {
+        return Err(AppError::BadRequest("unsupported content type".into()));
+    }
+    if !(1..=MAX_ATTACHMENT_BYTES).contains(&size_bytes) {
+        return Err(AppError::BadRequest("file is too large".into()));
+    }
+    let id = Uuid::now_v7();
+    let object_key = format!("attachments/{id}");
+    repo::insert_attachment(
+        db,
+        repo::NewAttachment {
+            id,
+            channel_id,
+            uploader_id: user_id,
+            filename: &filename,
+            content_type: &content_type,
+            size_bytes,
+            object_key: &object_key,
+        },
+    )
+    .await?;
+    Ok((id, store.upload_url(&object_key)))
+}
+
+pub async fn add_reaction(
+    db: &PgPool,
+    store: Option<&Store>,
+    user_id: Uuid,
+    channel_id: Uuid,
+    message_id: Uuid,
+    emoji: &str,
+) -> AppResult<Message> {
+    let (channel, access) = readable_channel(db, user_id, channel_id).await?;
+    text_only(&channel)?;
+    require(&access, SEND_MESSAGES)?;
+    let emoji = clean_emoji(emoji)?;
+    if repo::find_message(db, channel_id, message_id)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    repo::add_reaction(db, message_id, user_id, &emoji).await?;
+    load_message(db, store, channel_id, message_id).await
+}
+
+pub async fn remove_reaction(
+    db: &PgPool,
+    store: Option<&Store>,
+    user_id: Uuid,
+    channel_id: Uuid,
+    message_id: Uuid,
+    emoji: &str,
+) -> AppResult<Message> {
+    let (channel, access) = readable_channel(db, user_id, channel_id).await?;
+    text_only(&channel)?;
+    require(&access, SEND_MESSAGES)?;
+    let emoji = clean_emoji(emoji)?;
+    if repo::find_message(db, channel_id, message_id)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    repo::remove_reaction(db, message_id, user_id, &emoji).await?;
+    load_message(db, store, channel_id, message_id).await
+}
+
+pub async fn list_unreads(db: &PgPool, user_id: Uuid, guild_id: Uuid) -> AppResult<Vec<Unread>> {
+    let access = require_member(db, guild_id, user_id).await?;
+    require(&access, VIEW_CHANNEL)?;
+    Ok(repo::list_unreads(db, guild_id, user_id).await?)
+}
+
+pub async fn mark_read(
+    db: &PgPool,
+    user_id: Uuid,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> AppResult<()> {
+    let (channel, _) = readable_channel(db, user_id, channel_id).await?;
+    text_only(&channel)?;
+    if repo::find_message(db, channel_id, message_id)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::BadRequest("message does not exist".into()));
+    }
+    repo::advance_read(db, user_id, channel_id, message_id).await?;
+    Ok(())
+}
+
+pub async fn search(
+    db: &PgPool,
+    store: Option<&Store>,
+    user_id: Uuid,
+    guild_id: Uuid,
+    query: &str,
+) -> AppResult<Vec<Message>> {
+    let access = require_member(db, guild_id, user_id).await?;
+    require(&access, VIEW_CHANNEL)?;
+    let query = query.trim();
+    let len = query.chars().count();
+    if !(2..=80).contains(&len) {
+        return Err(AppError::BadRequest(
+            "query must be 2..=80 characters".into(),
+        ));
+    }
+    let mut messages =
+        repo::search_messages(db, guild_id, &like_pattern(query), SEARCH_LIMIT).await?;
+    hydrate(db, store, &mut messages).await?;
+    Ok(messages)
+}
+
+async fn confirm_uploads(
+    db: &PgPool,
+    store: Option<&Store>,
+    channel_id: Uuid,
+    user_id: Uuid,
+    ids: &[Uuid],
+) -> AppResult<()> {
+    let store = store.ok_or_else(|| AppError::Unavailable("file storage is disabled".into()))?;
+    let pending = repo::pending_attachments(db, channel_id, user_id, ids).await?;
+    if pending.len() != ids.len() {
+        return Err(AppError::BadRequest("unknown attachment".into()));
+    }
+    for file in &pending {
+        let size = store.object_size(&file.object_key).await?;
+        if size != Some(file.size_bytes as u64) {
+            return Err(AppError::BadRequest("attachment was not uploaded".into()));
+        }
+    }
+    Ok(())
+}
+
+async fn load_message(
+    db: &PgPool,
+    store: Option<&Store>,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> AppResult<Message> {
+    let mut message = repo::find_message(db, channel_id, message_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    hydrate(db, store, std::slice::from_mut(&mut message)).await?;
+    Ok(message)
+}
+
+async fn hydrate(db: &PgPool, store: Option<&Store>, messages: &mut [Message]) -> AppResult<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = messages.iter().map(|message| message.id).collect();
+    let files = repo::list_attachments(db, &ids).await?;
+    let reactions = repo::list_reactions(db, &ids).await?;
+    let mentions = repo::list_mentions(db, &ids).await?;
+    for message in messages {
+        message.attachments = files
+            .iter()
+            .filter(|file| file.message_id == message.id)
+            .map(|file| Attachment {
+                id: file.id,
+                filename: file.filename.clone(),
+                content_type: file.content_type.clone(),
+                size_bytes: file.size_bytes,
+                url: store
+                    .map(|store| store.download_url(&file.object_key))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        message.reactions = reactions
+            .iter()
+            .filter(|(id, _)| *id == message.id)
+            .map(|(_, reaction)| reaction.clone())
+            .collect();
+        message.mentions = mentions
+            .iter()
+            .filter(|(id, _)| *id == message.id)
+            .map(|(_, mention)| mention.clone())
+            .collect();
+    }
+    Ok(())
+}
+
+async fn mentioned_members(db: &PgPool, guild_id: Uuid, content: &str) -> AppResult<Vec<Uuid>> {
+    let names = mention_names(content);
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(repo::mention_members(db, guild_id, &names).await?)
+}
+
+fn mention_names(content: &str) -> Vec<String> {
+    let bytes = content.as_bytes();
+    let mut names = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'@' {
+            let boundary = index == 0 || !is_name_byte(bytes[index - 1]);
+            if boundary {
+                let start = index + 1;
+                let mut end = start;
+                while end < bytes.len() && is_name_byte(bytes[end]) && end - start < 32 {
+                    end += 1;
+                }
+                let len = end - start;
+                if (3..=32).contains(&len) && (end == bytes.len() || !is_name_byte(bytes[end])) {
+                    let name = content[start..end].to_ascii_lowercase();
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    names
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.'
+}
+
+fn unique_count(ids: &[Uuid]) -> usize {
+    let mut sorted = ids.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    sorted.len()
+}
+
+fn clean_filename(filename: &str) -> AppResult<String> {
+    let filename = filename.trim();
+    let len = filename.chars().count();
+    if !(1..=80).contains(&len)
+        || filename.contains(['/', '\\'])
+        || filename.chars().any(char::is_control)
+    {
+        return Err(AppError::BadRequest("filename is invalid".into()));
+    }
+    Ok(filename.to_owned())
+}
+
+fn clean_emoji(emoji: &str) -> AppResult<String> {
+    let emoji = emoji.trim();
+    let len = emoji.chars().count();
+    if !(1..=32).contains(&len)
+        || emoji.contains(['/', '\\', '%', '?', '#'])
+        || emoji.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(AppError::BadRequest("emoji is invalid".into()));
+    }
+    Ok(emoji.to_owned())
+}
+
+fn like_pattern(query: &str) -> String {
+    let mut pattern = String::from('%');
+    for ch in query.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
 }
 
 fn invite_code() -> String {
@@ -385,4 +724,18 @@ fn map_role_name(err: sqlx::Error) -> AppError {
         return AppError::Conflict("role name is already taken".into());
     }
     AppError::Database(err)
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::{like_pattern, mention_names};
+
+    #[test]
+    fn mentions_are_members_and_like_is_literal() {
+        assert_eq!(
+            mention_names("привет @Bob, напиши @bob и mail@bob.com, не @no"),
+            vec!["bob".to_string()]
+        );
+        assert_eq!(like_pattern("100%_a\\b"), "%100\\%\\_a\\\\b%");
+    }
 }

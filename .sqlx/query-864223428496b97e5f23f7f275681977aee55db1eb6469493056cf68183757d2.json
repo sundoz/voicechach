@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO message_mentions (message_id, user_id)\n        SELECT $1, member_id FROM unnest($2::uuid[]) AS member_id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "864223428496b97e5f23f7f275681977aee55db1eb6469493056cf68183757d2"
+}
