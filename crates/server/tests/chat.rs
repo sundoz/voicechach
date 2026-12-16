@@ -6,7 +6,8 @@ use axum::http::StatusCode;
 use common::{assert_no_store, assert_turn_credential, register, send};
 use serde_json::{Value, json};
 use server::chat::{
-    EVERYONE_PERMISSIONS, MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL,
+    EVERYONE_PERMISSIONS, MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, MENTION_EVERYONE,
+    VIEW_CHANNEL,
 };
 use sqlx::PgPool;
 
@@ -617,4 +618,126 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
     assert_eq!(listener["video"]["canPublish"], false);
     assert_eq!(listener["video"]["canPublishSources"], json!([]));
     assert_eq!(listener["video"]["canSubscribe"], true);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn everyone_mention_needs_the_bit_and_stays_out_of_direct_messages(pool: PgPool) {
+    let app = common::app(pool).await;
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+    let alice_token = token(&alice);
+    let bob_token = token(&bob);
+    let bob_id = user_id(&bob);
+
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name": "Площадь"})),
+        &alice_token,
+    )
+    .await;
+    let guild_id = guild.body["id"].as_str().unwrap();
+    let channel_id = authed(
+        &app,
+        "GET",
+        &format!("/guilds/{guild_id}/channels"),
+        None,
+        &alice_token,
+    )
+    .await
+    .body[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    authed(
+        &app,
+        "POST",
+        "/guilds/join",
+        Some(json!({"invite_code": guild.body["invite_code"]})),
+        &bob_token,
+    )
+    .await;
+
+    let owner = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "внимание @everyone"})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(owner.status, StatusCode::CREATED, "{}", owner.body);
+    assert_eq!(owner.body["mentions_everyone"], true);
+
+    let member = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "и я @everyone"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(member.status, StatusCode::CREATED, "{}", member.body);
+    assert_eq!(member.body["mentions_everyone"], false);
+
+    let role = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/roles"),
+        Some(json!({"name": "глашатай", "permissions": MENTION_EVERYONE})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(role.status, StatusCode::CREATED, "{}", role.body);
+    authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/members/{bob_id}/roles"),
+        Some(json!({"role_id": role.body["id"]})),
+        &alice_token,
+    )
+    .await;
+    let allowed = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "теперь @Everyone"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(allowed.body["mentions_everyone"], true);
+    let edited = authed(
+        &app,
+        "PATCH",
+        &format!(
+            "/channels/{channel_id}/messages/{}",
+            allowed.body["id"].as_str().unwrap()
+        ),
+        Some(json!({"content": "без пинга"})),
+        &bob_token,
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["mentions_everyone"], false);
+
+    let dm = authed(
+        &app,
+        "POST",
+        "/dms",
+        Some(json!({"username": "bob"})),
+        &alice_token,
+    )
+    .await;
+    let dm_id = dm.body["id"].as_str().unwrap();
+    let private = authed(
+        &app,
+        "POST",
+        &format!("/channels/{dm_id}/messages"),
+        Some(json!({"content": "@everyone"})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(private.status, StatusCode::CREATED, "{}", private.body);
+    assert_eq!(private.body["mentions_everyone"], false);
 }

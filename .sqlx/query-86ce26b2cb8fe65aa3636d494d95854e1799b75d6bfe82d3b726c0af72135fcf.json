@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,\n               m.content, m.reply_to, m.created_at, m.edited_at,\n               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type\n        FROM messages m\n        JOIN users u ON u.id = m.author_id\n        WHERE m.channel_id = $1 AND m.id = $2 AND m.deleted_at IS NULL\n        ",
+  "query": "\n            SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,\n                   m.content, m.reply_to, m.created_at, m.edited_at,\n                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type,\n                   m.mentions_everyone\n            FROM messages m\n            JOIN users u ON u.id = m.author_id\n            WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND m.id < $2\n            ORDER BY m.id DESC\n            LIMIT $3\n            ",
   "describe": {
     "columns": [
       {
@@ -112,12 +112,24 @@
             "name": "avatar_type"
           }
         }
+      },
+      {
+        "ordinal": 10,
+        "name": "mentions_everyone",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "mentions_everyone"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -130,8 +142,9 @@
       false,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "0b431873147c1b40666673fdcb8887d40a5b5fe7a12ce0f28427846174df176d"
+  "hash": "86ce26b2cb8fe65aa3636d494d95854e1799b75d6bfe82d3b726c0af72135fcf"
 }

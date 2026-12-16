@@ -28,10 +28,17 @@ pub const MANAGE_CHANNELS: i64 = 1 << 3;
 pub const MANAGE_ROLES: i64 = 1 << 4;
 /// Зарезервировано под настройки гильдии.
 pub const MANAGE_GUILD: i64 = 1 << 5;
+/// Можно писать `@everyone` в канале сервера. У роли по умолчанию этого бита нет.
+pub const MENTION_EVERYONE: i64 = 1 << 6;
 
 /// Все биты, которые можно записать в роль. Остальные отклоняются.
-pub const KNOWN_PERMISSIONS: i64 =
-    VIEW_CHANNEL | SEND_MESSAGES | MANAGE_MESSAGES | MANAGE_CHANNELS | MANAGE_ROLES | MANAGE_GUILD;
+pub const KNOWN_PERMISSIONS: i64 = VIEW_CHANNEL
+    | SEND_MESSAGES
+    | MANAGE_MESSAGES
+    | MANAGE_CHANNELS
+    | MANAGE_ROLES
+    | MANAGE_GUILD
+    | MENTION_EVERYONE;
 
 /// Роль @everyone: пол и право писать. Её получает каждый участник.
 pub const EVERYONE_PERMISSIONS: i64 = VIEW_CHANNEL | SEND_MESSAGES;
@@ -146,6 +153,9 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     #[serde(default)]
     pub mentions: Vec<Mention>,
+    /// `@everyone` в канале сервера. В старых событиях поля нет.
+    #[serde(default)]
+    pub mentions_everyone: bool,
     /// Текущая картинка автора, не снимок на момент отправки.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_avatar_url: Option<String>,

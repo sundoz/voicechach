@@ -1090,13 +1090,16 @@ const REACTION_CHOICES = ["👍", "❤️", "😂"];
 
 function MessageBody({ message }: { message: ChatMessage }) {
   const names = new Set((message.mentions ?? []).map((item) => item.username.toLowerCase()));
+  const everyone = message.mentions_everyone === true;
   const parts = message.content.split(/(@[A-Za-z0-9_.]{3,32})/g);
   return (
     <>
       {message.content ? (
         <p className="msg-body">
           {parts.map((part, index) =>
-            part.startsWith("@") && names.has(part.slice(1).toLowerCase()) ? (
+            part.startsWith("@") &&
+            (names.has(part.slice(1).toLowerCase()) ||
+              (everyone && part.slice(1).toLowerCase() === "everyone")) ? (
               <mark key={index} className="mention">
                 {part}
               </mark>
