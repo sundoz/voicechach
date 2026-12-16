@@ -13,6 +13,7 @@ use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
     extract::ValidJson,
+    gateway::{AvatarUpdate, Dispatch},
     state::AppState,
 };
 
@@ -69,7 +70,7 @@ async fn complete_avatar(
     ValidJson(body): ValidJson<CompleteAvatar>,
 ) -> AppResult<Json<User>> {
     state.gateway.allow_messages(user.id).await?;
-    let user = service::complete(
+    let profile = service::complete(
         &state,
         user.id,
         body.id,
@@ -77,10 +78,23 @@ async fn complete_avatar(
         body.size_bytes,
     )
     .await?;
-    Ok(Json(user))
+    publish_avatar(&state, &profile).await;
+    Ok(Json(profile))
 }
 
 async fn clear_avatar(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<User>> {
     state.gateway.allow_messages(user.id).await?;
-    Ok(Json(service::clear(&state, user.id).await?))
+    let profile = service::clear(&state, user.id).await?;
+    publish_avatar(&state, &profile).await;
+    Ok(Json(profile))
+}
+
+async fn publish_avatar(state: &AppState, profile: &User) {
+    state
+        .gateway
+        .publish(Dispatch::AvatarUpdate(AvatarUpdate {
+            user_id: profile.id,
+            avatar_url: profile.avatar_url.clone(),
+        }))
+        .await;
 }

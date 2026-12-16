@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO retired_avatars (object_key, delete_after)\n        VALUES ($1, $2)\n        ON CONFLICT (object_key) DO UPDATE SET delete_after = EXCLUDED.delete_after\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7b554ff7d8e6fcdf00334aa5b220f203e70cc5302c2b1ed2fd8d5af24d2fbbe8"
+}

@@ -11,7 +11,7 @@ use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use crate::config::StorageSettings;
 
 const PUT_TTL: Duration = Duration::from_secs(10 * 60);
-const GET_TTL: Duration = Duration::from_secs(60 * 60);
+pub(crate) const GET_TTL: Duration = Duration::from_secs(60 * 60);
 
 pub struct Store {
     public: Bucket,
