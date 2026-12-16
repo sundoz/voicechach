@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use common::{register, send};
+use common::{assert_no_store, assert_turn_credential, register, send};
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn socket_fans_out_messages_typing_and_presence(pool: PgPool) {
@@ -349,14 +349,21 @@ async fn next_frame(
 async fn voice_offer_checks_access_before_contacting_sfu(pool: PgPool) {
     let mut settings = common::test_settings();
     // The socket does not exist. Only an authorized offer should reach it.
+    let turn_secret = uuid::Uuid::new_v4().to_string();
     settings.sfu_socket = Some(format!("/tmp/{}.sock", uuid::Uuid::new_v4()).into());
     settings.sfu_turn = Some(server::config::TurnSettings {
         urls: vec!["turn:localhost:3478".into()],
-        secret: uuid::Uuid::new_v4().to_string(),
+        secret: turn_secret.clone(),
         relay_only: true,
     });
+    let mut disabled_settings = settings.clone();
+    disabled_settings.sfu_socket = None;
+    disabled_settings.sfu_turn = None;
+    let disabled = common::app_with(pool.clone(), disabled_settings).await;
     let app = common::app_with(pool, settings).await;
-    let owner = token(&register(&app, "alice").await);
+    let alice = register(&app, "alice").await;
+    let alice_id = alice.body["user"]["id"].as_str().unwrap().to_owned();
+    let owner = token(&alice);
     let outsider = token(&register(&app, "bob").await);
     let guild = authed(
         &app,
@@ -379,16 +386,25 @@ async fn voice_offer_checks_access_before_contacting_sfu(pool: PgPool) {
     .body["id"]
         .clone();
     let ice = format!("/channels/{}/voice/ice", voice.as_str().unwrap());
+    let text_ice = format!("/channels/{}/voice/ice", text.as_str().unwrap());
+    assert_eq!(
+        authed(&app, "POST", &text_ice, None, &owner).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        authed(&disabled, "POST", &ice, None, &owner).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_eq!(
         authed(&app, "POST", &ice, None, &outsider).await.status,
         StatusCode::NOT_FOUND
     );
     let config = authed(&app, "POST", &ice, None, &owner).await;
     assert_eq!(config.status, StatusCode::OK);
+    assert_no_store(&config);
     assert_eq!(config.body["turn"]["relay_only"], true);
     assert_eq!(config.body["turn"]["urls"][0], "turn:localhost:3478");
-    assert!(config.body["turn"]["credential"].is_string());
-    assert!(config.body["turn"].get("secret").is_none());
+    assert_turn_credential(&config.body["turn"], &alice_id, &turn_secret);
     assert!(config.body.get("token").is_none());
     let (addr, server) = spawn(app).await;
     for (token, channel, expected) in [
