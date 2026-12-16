@@ -39,6 +39,21 @@ fn garage_settings() -> server::config::Settings {
     settings
 }
 
+async fn put_object(
+    client: &reqwest::Client,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+) -> reqwest::Response {
+    client
+        .put(url)
+        .header("content-type", content_type)
+        .body(body.to_vec())
+        .send()
+        .await
+        .unwrap()
+}
+
 fn encode_path(value: &str) -> String {
     value.bytes().fold(String::new(), |mut out, byte| {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -242,7 +257,7 @@ async fn attachment_must_be_uploaded_by_its_owner(pool: PgPool) {
     let attachment_id = prepared.body["id"].as_str().unwrap().to_owned();
     let upload_url = prepared.body["upload_url"].as_str().unwrap();
     assert!(upload_url.contains("127.0.0.1:9000"), "{upload_url}");
-    assert!(upload_url.contains("attachments/"), "{upload_url}");
+    assert!(upload_url.contains("staging/"), "{upload_url}");
 
     let missing = authed(
         &app,
@@ -263,8 +278,13 @@ async fn attachment_must_be_uploaded_by_its_owner(pool: PgPool) {
     );
 
     let client = reqwest::Client::new();
-    let short = client.put(upload_url).body("no").send().await.unwrap();
-    assert!(short.status().is_success(), "{}", short.status());
+    // Длина и тип входят в подпись: чужое тело S3 не примет.
+    let short = put_object(&client, upload_url, "text/plain", b"no").await;
+    assert!(
+        !short.status().is_success(),
+        "короткое тело не должно пройти подпись: {}",
+        short.status()
+    );
     let mismatch = authed(
         &app,
         "POST",
@@ -280,12 +300,14 @@ async fn attachment_must_be_uploaded_by_its_owner(pool: PgPool) {
         mismatch.body
     );
 
-    let put = client
-        .put(upload_url)
-        .body(bytes.as_slice())
-        .send()
-        .await
-        .unwrap();
+    let wrong_type = put_object(&client, upload_url, "text/html", bytes).await;
+    assert!(
+        !wrong_type.status().is_success(),
+        "тип вне подписи не должен пройти: {}",
+        wrong_type.status()
+    );
+
+    let put = put_object(&client, upload_url, "text/plain", bytes).await;
     assert!(put.status().is_success(), "{}", put.status());
 
     let stolen = authed(
@@ -322,9 +344,35 @@ async fn attachment_must_be_uploaded_by_its_owner(pool: PgPool) {
     assert_eq!(created.body["attachments"][0]["content_type"], "text/plain");
     assert_eq!(created.body["attachments"][0]["size_bytes"], bytes.len());
     let download = created.body["attachments"][0]["url"].as_str().unwrap();
+    assert!(
+        download.contains("response-content-disposition=attachment"),
+        "{download}"
+    );
     let got = client.get(download).send().await.unwrap();
     assert!(got.status().is_success(), "{}", got.status());
+    assert_eq!(
+        got.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain")
+    );
+    assert_eq!(
+        got.headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"note.txt\"")
+    );
     assert_eq!(got.bytes().await.unwrap().as_ref(), bytes);
+
+    // Ссылка загрузки указывает на черновик. Повторный PUT его меняет,
+    // но скачивание идёт с копии и остаётся прежним.
+    let _replaced = put_object(&client, upload_url, "text/plain", b"hack").await;
+    let still = client.get(download).send().await.unwrap();
+    assert_eq!(still.bytes().await.unwrap().as_ref(), bytes);
+    assert!(
+        download.contains("attachments/") && !download.contains("staging/"),
+        "{download}"
+    );
 
     let again = authed(
         &app,
@@ -335,6 +383,48 @@ async fn attachment_must_be_uploaded_by_its_owner(pool: PgPool) {
     )
     .await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST, "{}", again.body);
+
+    for n in 0..8 {
+        let extra = authed(
+            &app,
+            "POST",
+            &format!("/channels/{channel_id}/attachments"),
+            Some(json!({
+                "filename": format!("extra-{n}.txt"),
+                "content_type": "text/plain",
+                "size_bytes": 1,
+            })),
+            &alice_token,
+        )
+        .await;
+        assert_eq!(extra.status, StatusCode::CREATED, "{n} {}", extra.body);
+    }
+    let overflow = authed(
+        &app,
+        "POST",
+        &format!("/channels/{channel_id}/attachments"),
+        Some(json!({
+            "filename": "ninth.txt",
+            "content_type": "text/plain",
+            "size_bytes": 1,
+        })),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(
+        overflow.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        overflow.body
+    );
+    assert!(
+        overflow.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too many unfinished uploads"),
+        "{}",
+        overflow.body
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

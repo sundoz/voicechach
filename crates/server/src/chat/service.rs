@@ -20,6 +20,9 @@ const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
 const MAX_ATTACHMENTS: usize = 4;
 const MAX_ATTACHMENT_BYTES: i64 = 8 * 1024 * 1024;
+/// Незавершённые загрузки без сообщения. Вместе с подписанной длиной
+/// это потолок того, сколько байт один участник может положить в бакет.
+const MAX_PENDING_UPLOADS: i64 = 8;
 const SEARCH_LIMIT: i64 = 20;
 const CONTENT_TYPES: &[&str] = &[
     "image/png",
@@ -435,8 +438,14 @@ pub async fn prepare_attachment(
     if !(1..=MAX_ATTACHMENT_BYTES).contains(&size_bytes) {
         return Err(AppError::BadRequest("file is too large".into()));
     }
+    if repo::count_pending_uploads(db, user_id).await? >= MAX_PENDING_UPLOADS {
+        return Err(AppError::BadRequest("too many unfinished uploads".into()));
+    }
     let id = Uuid::now_v7();
+    // Клиент пишет во временный ключ. В сообщение попадает копия,
+    // на которую у него нет PUT.
     let object_key = format!("attachments/{id}");
+    let staging_key = format!("staging/{id}");
     repo::insert_attachment(
         db,
         repo::NewAttachment {
@@ -450,7 +459,10 @@ pub async fn prepare_attachment(
         },
     )
     .await?;
-    Ok((id, store.upload_url(&object_key)))
+    Ok((
+        id,
+        store.upload_url(&staging_key, &content_type, size_bytes as u64),
+    ))
 }
 
 pub async fn add_reaction(
@@ -556,8 +568,18 @@ async fn confirm_uploads(
         return Err(AppError::BadRequest("unknown attachment".into()));
     }
     for file in &pending {
-        let size = store.object_size(&file.object_key).await?;
-        if size != Some(file.size_bytes as u64) {
+        let Some(id) = file.object_key.strip_prefix("attachments/") else {
+            return Err(AppError::BadRequest("attachment was not uploaded".into()));
+        };
+        let committed = store
+            .commit_upload(
+                &format!("staging/{id}"),
+                &file.object_key,
+                &file.content_type,
+                file.size_bytes as u64,
+            )
+            .await?;
+        if !committed {
             return Err(AppError::BadRequest("attachment was not uploaded".into()));
         }
     }
@@ -595,7 +617,9 @@ async fn hydrate(db: &PgPool, store: Option<&Store>, messages: &mut [Message]) -
                 content_type: file.content_type.clone(),
                 size_bytes: file.size_bytes,
                 url: store
-                    .map(|store| store.download_url(&file.object_key))
+                    .map(|store| {
+                        store.download_url(&file.object_key, &file.content_type, &file.filename)
+                    })
                     .unwrap_or_default(),
             })
             .collect();

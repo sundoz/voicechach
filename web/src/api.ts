@@ -317,18 +317,23 @@ export async function uploadAttachment(
   channelId: string,
   file: File,
 ): Promise<{ id: string; name: string }> {
+  const contentType = contentTypeOf(file).trim().toLowerCase();
   const ticket = await request<{ id: string; upload_url: string }>(
     `/channels/${channelId}/attachments`,
     {
       body: {
         filename: file.name,
-        content_type: contentTypeOf(file),
+        content_type: contentType,
         size_bytes: file.size,
       },
     },
   );
-  // Без типа у Blob браузер не подставит Content-Type, которого нет в подписи.
-  const put = await fetch(ticket.upload_url, { method: "PUT", body: new Blob([await file.arrayBuffer()]) });
+  // Тип входит в подпись. Content-Length браузер ставит сам, по длине тела.
+  const put = await fetch(ticket.upload_url, {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body: new Blob([await file.arrayBuffer()]),
+  });
   if (!put.ok) throw new ApiError(put.status, "upload", "не удалось загрузить файл");
   return { id: ticket.id, name: file.name };
 }
@@ -429,6 +434,7 @@ export function explain(error: unknown): string {
     "attachment is already used": "файл уже прикреплён",
     "duplicate attachment": "файл указан дважды",
     "too many attachments": "не больше четырёх файлов",
+    "too many unfinished uploads": "слишком много незавершённых загрузок",
     "unsupported content type": "такой тип файла не принимается",
     "file is too large": "файл больше 8 МБ",
     "filename is invalid": "имя файла не подходит",

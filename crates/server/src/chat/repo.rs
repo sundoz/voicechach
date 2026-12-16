@@ -47,6 +47,7 @@ pub(crate) struct AttachmentRow {
 pub(crate) struct PendingAttachment {
     pub size_bytes: i64,
     pub object_key: String,
+    pub content_type: String,
 }
 
 pub async fn insert_guild(
@@ -520,7 +521,7 @@ pub async fn pending_attachments(
     sqlx::query_as!(
         PendingAttachment,
         r#"
-        SELECT size_bytes, object_key
+        SELECT size_bytes, object_key, content_type
         FROM attachments
         WHERE id = ANY($1)
           AND channel_id = $2
@@ -533,6 +534,23 @@ pub async fn pending_attachments(
     )
     .fetch_all(db)
     .await
+}
+
+pub async fn count_pending_uploads(
+    db: impl PgExecutor<'_>,
+    uploader_id: Uuid,
+) -> sqlx::Result<i64> {
+    let row = sqlx::query!(
+        r#"
+        SELECT COUNT(*) AS "count!"
+        FROM attachments
+        WHERE uploader_id = $1 AND message_id IS NULL
+        "#,
+        uploader_id,
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(row.count)
 }
 
 pub async fn claim_attachments(
