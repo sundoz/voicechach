@@ -57,6 +57,15 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Used only by the backup scripts, with Garage stopped.
+  garage-volume:
+    image: postgres:17-alpine
+    profiles: [backup]
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    network_mode: none
+    user: "0:0"
+    volumes:
+      - garagedata:/garage
   server:
     image: ${SERVER_IMAGE:?}
     build:
