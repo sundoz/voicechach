@@ -230,7 +230,9 @@ where
 {
     match watch_channel(&state.db, user.id, channel_id).await {
         Ok(_) => {
-            channels.clear();
+            // Подписка добавляет канал, а не заменяет набор: клиент слушает
+            // все текстовые каналы гильдии, чтобы считать непрочитанные.
+            // `unsubscribe` по-прежнему очищает набор целиком.
             channels.insert(channel_id);
             send_json(
                 sink,

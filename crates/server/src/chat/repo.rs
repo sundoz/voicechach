@@ -1,9 +1,53 @@
 //! SQL текстового чата. Никакой проверки прав: это делает service.
 
+use chrono::{DateTime, Utc};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
-use super::{Access, Channel, Guild, Message, Role};
+use super::{Access, Channel, Guild, Mention, Message, Reaction, Role, Unread};
+
+struct MessageRow {
+    id: Uuid,
+    channel_id: Uuid,
+    author_id: Uuid,
+    author_username: String,
+    content: String,
+    reply_to: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    edited_at: Option<DateTime<Utc>>,
+}
+
+impl From<MessageRow> for Message {
+    fn from(row: MessageRow) -> Self {
+        Self {
+            id: row.id,
+            channel_id: row.channel_id,
+            author_id: row.author_id,
+            author_username: row.author_username,
+            content: row.content,
+            reply_to: row.reply_to,
+            created_at: row.created_at,
+            edited_at: row.edited_at,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            mentions: Vec::new(),
+        }
+    }
+}
+
+pub(crate) struct AttachmentRow {
+    pub id: Uuid,
+    pub message_id: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub object_key: String,
+}
+
+pub(crate) struct PendingAttachment {
+    pub size_bytes: i64,
+    pub object_key: String,
+}
 
 pub async fn insert_guild(
     db: impl PgExecutor<'_>,
@@ -319,9 +363,9 @@ pub async fn list_messages(
     before: Option<Uuid>,
     limit: i64,
 ) -> sqlx::Result<Vec<Message>> {
-    if let Some(before) = before {
+    let rows = if let Some(before) = before {
         sqlx::query_as!(
-            Message,
+            MessageRow,
             r#"
             SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                    m.content, m.reply_to, m.created_at, m.edited_at
@@ -336,10 +380,10 @@ pub async fn list_messages(
             limit,
         )
         .fetch_all(db)
-        .await
+        .await?
     } else {
         sqlx::query_as!(
-            Message,
+            MessageRow,
             r#"
             SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                    m.content, m.reply_to, m.created_at, m.edited_at
@@ -353,8 +397,9 @@ pub async fn list_messages(
             limit,
         )
         .fetch_all(db)
-        .await
-    }
+        .await?
+    };
+    Ok(rows.into_iter().map(Message::from).collect())
 }
 
 pub async fn find_message(
@@ -362,8 +407,8 @@ pub async fn find_message(
     channel_id: Uuid,
     message_id: Uuid,
 ) -> sqlx::Result<Option<Message>> {
-    sqlx::query_as!(
-        Message,
+    Ok(sqlx::query_as!(
+        MessageRow,
         r#"
         SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
                m.content, m.reply_to, m.created_at, m.edited_at
@@ -375,7 +420,8 @@ pub async fn find_message(
         message_id,
     )
     .fetch_optional(db)
-    .await
+    .await?
+    .map(Message::from))
 }
 
 pub async fn insert_message(
@@ -429,4 +475,377 @@ pub async fn soft_delete(db: impl PgExecutor<'_>, message_id: Uuid) -> sqlx::Res
     .execute(db)
     .await?;
     Ok(())
+}
+
+pub struct NewAttachment<'a> {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub uploader_id: Uuid,
+    pub filename: &'a str,
+    pub content_type: &'a str,
+    pub size_bytes: i64,
+    pub object_key: &'a str,
+}
+
+pub async fn insert_attachment(
+    db: impl PgExecutor<'_>,
+    file: NewAttachment<'_>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO attachments (
+            id, channel_id, uploader_id, filename, content_type, size_bytes, object_key
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "#,
+        file.id,
+        file.channel_id,
+        file.uploader_id,
+        file.filename,
+        file.content_type,
+        file.size_bytes,
+        file.object_key,
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn pending_attachments(
+    db: impl PgExecutor<'_>,
+    channel_id: Uuid,
+    uploader_id: Uuid,
+    ids: &[Uuid],
+) -> sqlx::Result<Vec<PendingAttachment>> {
+    sqlx::query_as!(
+        PendingAttachment,
+        r#"
+        SELECT size_bytes, object_key
+        FROM attachments
+        WHERE id = ANY($1)
+          AND channel_id = $2
+          AND uploader_id = $3
+          AND message_id IS NULL
+        "#,
+        ids,
+        channel_id,
+        uploader_id,
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub async fn claim_attachments(
+    db: impl PgExecutor<'_>,
+    message_id: Uuid,
+    channel_id: Uuid,
+    uploader_id: Uuid,
+    ids: &[Uuid],
+) -> sqlx::Result<u64> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE attachments
+        SET message_id = $1
+        WHERE id = ANY($2)
+          AND channel_id = $3
+          AND uploader_id = $4
+          AND message_id IS NULL
+        "#,
+        message_id,
+        ids,
+        channel_id,
+        uploader_id,
+    )
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+pub async fn list_attachments(
+    db: impl PgExecutor<'_>,
+    message_ids: &[Uuid],
+) -> sqlx::Result<Vec<AttachmentRow>> {
+    sqlx::query_as!(
+        AttachmentRow,
+        r#"
+        SELECT id, message_id AS "message_id!", filename, content_type, size_bytes, object_key
+        FROM attachments
+        WHERE message_id = ANY($1)
+        ORDER BY id
+        "#,
+        message_ids,
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub async fn message_has_attachment(
+    db: impl PgExecutor<'_>,
+    message_id: Uuid,
+) -> sqlx::Result<bool> {
+    let row = sqlx::query!(
+        "SELECT EXISTS(SELECT 1 FROM attachments WHERE message_id = $1) AS present",
+        message_id,
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(row.present.unwrap_or(false))
+}
+
+pub async fn add_reaction(
+    db: impl PgExecutor<'_>,
+    message_id: Uuid,
+    user_id: Uuid,
+    emoji: &str,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO reactions (message_id, user_id, emoji)
+        VALUES ($1, $2, $3)
+        ON CONFLICT DO NOTHING
+        "#,
+        message_id,
+        user_id,
+        emoji,
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn remove_reaction(
+    db: impl PgExecutor<'_>,
+    message_id: Uuid,
+    user_id: Uuid,
+    emoji: &str,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "DELETE FROM reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3",
+        message_id,
+        user_id,
+        emoji,
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+struct ReactionRow {
+    message_id: Uuid,
+    user_id: Uuid,
+    emoji: String,
+}
+
+pub async fn list_reactions(
+    db: impl PgExecutor<'_>,
+    message_ids: &[Uuid],
+) -> sqlx::Result<Vec<(Uuid, Reaction)>> {
+    let rows = sqlx::query_as!(
+        ReactionRow,
+        r#"
+        SELECT message_id, user_id, emoji
+        FROM reactions
+        WHERE message_id = ANY($1)
+        ORDER BY emoji, created_at, user_id
+        "#,
+        message_ids,
+    )
+    .fetch_all(db)
+    .await?;
+    let mut grouped: Vec<(Uuid, Reaction)> = Vec::new();
+    for row in rows {
+        if let Some((_, reaction)) = grouped
+            .iter_mut()
+            .rev()
+            .find(|(id, reaction)| *id == row.message_id && reaction.emoji == row.emoji)
+        {
+            reaction.users.push(row.user_id);
+        } else {
+            grouped.push((
+                row.message_id,
+                Reaction {
+                    emoji: row.emoji,
+                    users: vec![row.user_id],
+                },
+            ));
+        }
+    }
+    Ok(grouped)
+}
+
+struct MentionRow {
+    message_id: Uuid,
+    user_id: Uuid,
+    username: String,
+}
+
+pub async fn list_mentions(
+    db: impl PgExecutor<'_>,
+    message_ids: &[Uuid],
+) -> sqlx::Result<Vec<(Uuid, Mention)>> {
+    let rows = sqlx::query_as!(
+        MentionRow,
+        r#"
+        SELECT mm.message_id, mm.user_id, u.username
+        FROM message_mentions mm
+        JOIN users u ON u.id = mm.user_id
+        WHERE mm.message_id = ANY($1)
+        ORDER BY u.username
+        "#,
+        message_ids,
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.message_id,
+                Mention {
+                    user_id: row.user_id,
+                    username: row.username,
+                },
+            )
+        })
+        .collect())
+}
+
+pub async fn mention_members(
+    db: impl PgExecutor<'_>,
+    guild_id: Uuid,
+    names: &[String],
+) -> sqlx::Result<Vec<Uuid>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT u.id
+        FROM users u
+        JOIN guild_members m ON m.user_id = u.id
+        WHERE m.guild_id = $1 AND lower(u.username) = ANY($2)
+        "#,
+        guild_id,
+        names,
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|row| row.id).collect())
+}
+
+pub async fn replace_mentions(
+    db: &mut sqlx::PgConnection,
+    message_id: Uuid,
+    user_ids: &[Uuid],
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "DELETE FROM message_mentions WHERE message_id = $1",
+        message_id,
+    )
+    .execute(&mut *db)
+    .await?;
+    if user_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query!(
+        r#"
+        INSERT INTO message_mentions (message_id, user_id)
+        SELECT $1, member_id FROM unnest($2::uuid[]) AS member_id
+        "#,
+        message_id,
+        user_ids,
+    )
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+pub async fn list_unreads(
+    db: impl PgExecutor<'_>,
+    guild_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<Unread>> {
+    sqlx::query_as!(
+        Unread,
+        r#"
+        SELECT c.id AS channel_id,
+               COUNT(m.id) FILTER (
+                   WHERE m.deleted_at IS NULL
+                     AND m.author_id <> $2
+                     AND (
+                         rs.last_read_message_id IS NULL
+                         OR m.id > rs.last_read_message_id
+                     )
+               ) AS "count!"
+        FROM channels c
+        LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $2
+        LEFT JOIN messages m ON m.channel_id = c.id
+        WHERE c.guild_id = $1 AND c.kind = 'text'
+        GROUP BY c.id
+        HAVING COUNT(m.id) FILTER (
+            WHERE m.deleted_at IS NULL
+              AND m.author_id <> $2
+              AND (
+                  rs.last_read_message_id IS NULL
+                  OR m.id > rs.last_read_message_id
+              )
+        ) > 0
+        ORDER BY c.id
+        "#,
+        guild_id,
+        user_id,
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Сдвигает курсор только вперёд. Повтор более старого id ничего не меняет.
+pub async fn advance_read(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO read_states (user_id, channel_id, last_read_message_id)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (user_id, channel_id) DO UPDATE
+        SET last_read_message_id = EXCLUDED.last_read_message_id
+        WHERE read_states.last_read_message_id < EXCLUDED.last_read_message_id
+        "#,
+        user_id,
+        channel_id,
+        message_id,
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn search_messages(
+    db: impl PgExecutor<'_>,
+    guild_id: Uuid,
+    pattern: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<Message>> {
+    let rows = sqlx::query_as!(
+        MessageRow,
+        r#"
+        SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
+               m.content, m.reply_to, m.created_at, m.edited_at
+        FROM messages m
+        JOIN channels c ON c.id = m.channel_id
+        JOIN users u ON u.id = m.author_id
+        WHERE c.guild_id = $1
+          AND c.kind = 'text'
+          AND m.deleted_at IS NULL
+          AND m.content ILIKE $2 ESCAPE '\'
+        ORDER BY m.id DESC
+        LIMIT $3
+        "#,
+        guild_id,
+        pattern,
+        limit,
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(Message::from).collect())
 }

@@ -80,7 +80,34 @@ pub struct Role {
     pub position: i32,
 }
 
+/// Файл, уже привязанный к сообщению. `url` пустой, если хранилище выключено.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Attachment {
+    pub id: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub url: String,
+}
+
+/// Реакция без флага «моя»: каждый клиент сравнивает `users` со своим id.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Reaction {
+    pub emoji: String,
+    pub users: Vec<Uuid>,
+}
+
+/// Упоминание участника этой гильдии.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Mention {
+    pub user_id: Uuid,
+    pub username: String,
+}
+
 /// Сообщение, которое ещё не удалено. Удалённые в выдачу не попадают.
+///
+/// Новые списки пустые по умолчанию: событие из Redis, записанное до этапа 6,
+/// всё ещё разбирается.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Message {
     pub id: Uuid,
@@ -91,6 +118,19 @@ pub struct Message {
     pub reply_to: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub mentions: Vec<Mention>,
+}
+
+/// Сколько чужих сообщений в канале новее курсора прочтения.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Unread {
+    pub channel_id: Uuid,
+    pub count: i64,
 }
 
 /// Страница истории. Сообщения идут от новых к старым.

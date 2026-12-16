@@ -16,6 +16,9 @@ pub struct Settings {
     pub voice: Option<VoiceSettings>,
     pub sfu_turn: Option<TurnSettings>,
     pub sfu_socket: Option<std::path::PathBuf>,
+    /// Пусто — загрузка файлов отвечает 503, процесс всё равно стартует.
+    #[serde(default)]
+    pub storage: Option<StorageSettings>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,5 +160,31 @@ impl std::fmt::Debug for VoiceSettings {
 impl std::fmt::Debug for TurnSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("TurnSettings([redacted])")
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct StorageSettings {
+    /// URL, который откроет браузер. Попадает в подпись как Host.
+    pub endpoint: String,
+    /// URL, с которого сервер делает HEAD. По умолчанию совпадает с `endpoint`.
+    #[serde(default)]
+    pub internal_endpoint: Option<String>,
+    pub bucket: String,
+    pub region: String,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+impl std::fmt::Debug for StorageSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageSettings")
+            .field("endpoint", &self.endpoint)
+            .field("internal_endpoint", &self.internal_endpoint)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("access_key", &self.access_key)
+            .field("secret_key", &"[redacted]")
+            .finish()
     }
 }

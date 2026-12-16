@@ -6,12 +6,12 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 use validator::Validate;
 
-use super::{Channel, Guild, Message, MessagePage, Role, service};
+use super::{Channel, Guild, Message, MessagePage, Role, Unread, service};
 use crate::{
     auth::AuthUser, error::AppResult, extract::ValidJson, gateway::Dispatch, state::AppState,
 };
@@ -31,6 +31,8 @@ pub(crate) fn guild_router() -> Router<AppState> {
             axum::routing::patch(update_role),
         )
         .route("/{guild_id}/members/{user_id}/roles", post(assign_role))
+        .route("/{guild_id}/unreads", get(list_unreads))
+        .route("/{guild_id}/search", get(search_messages))
 }
 
 pub(crate) fn channel_router() -> Router<AppState> {
@@ -44,6 +46,16 @@ pub(crate) fn channel_router() -> Router<AppState> {
         .route(
             "/{channel_id}/messages/{message_id}",
             axum::routing::patch(update_message).delete(delete_message),
+        )
+        .route("/{channel_id}/attachments", post(prepare_attachment))
+        .route("/{channel_id}/read", post(mark_read))
+        .route(
+            "/{channel_id}/messages/{message_id}/reactions",
+            post(add_reaction),
+        )
+        .route(
+            "/{channel_id}/messages/{message_id}/reactions/{emoji}",
+            axum::routing::delete(remove_reaction),
         )
 }
 
@@ -88,15 +100,50 @@ struct AssignRole {
 
 #[derive(Deserialize, Validate, ToSchema)]
 struct CreateMessage {
-    #[validate(length(min = 1, max = 2000))]
+    /// Пустой текст допустим, только если есть уже загруженное вложение.
+    #[validate(length(max = 2000))]
     content: String,
     reply_to: Option<Uuid>,
+    #[serde(default)]
+    #[validate(length(max = 4))]
+    attachment_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize, Validate, ToSchema)]
 struct UpdateMessage {
-    #[validate(length(min = 1, max = 2000))]
+    #[validate(length(max = 2000))]
     content: String,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct PrepareAttachment {
+    #[validate(length(min = 1, max = 80))]
+    filename: String,
+    #[validate(length(min = 1, max = 80))]
+    content_type: String,
+    size_bytes: i64,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct React {
+    #[validate(length(min = 1, max = 32))]
+    emoji: String,
+}
+
+#[derive(Deserialize, Validate, ToSchema)]
+struct MarkRead {
+    message_id: Uuid,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct SearchQuery {
+    q: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct UploadTicket {
+    id: Uuid,
+    upload_url: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -362,7 +409,15 @@ async fn list_messages(
     Query(query): Query<ListMessagesQuery>,
 ) -> AppResult<Json<MessagePage>> {
     Ok(Json(
-        service::list_messages(&state.db, user.id, channel_id, query.before, query.limit).await?,
+        service::list_messages(
+            &state.db,
+            state.storage.as_deref(),
+            user.id,
+            channel_id,
+            query.before,
+            query.limit,
+        )
+        .await?,
     ))
 }
 
@@ -389,9 +444,18 @@ async fn create_message(
     ValidJson(body): ValidJson<CreateMessage>,
 ) -> AppResult<(StatusCode, Json<Message>)> {
     state.gateway.allow_messages(user.id).await?;
-    let message =
-        service::create_message(&state.db, user.id, channel_id, &body.content, body.reply_to)
-            .await?;
+    let message = service::create_message(
+        &state.db,
+        state.storage.as_deref(),
+        user.id,
+        channel_id,
+        service::Compose {
+            content: &body.content,
+            reply_to: body.reply_to,
+            attachment_ids: &body.attachment_ids,
+        },
+    )
+    .await?;
     state
         .gateway
         .publish(Dispatch::MessageCreate(message.clone()))
@@ -422,8 +486,15 @@ async fn update_message(
     Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
     ValidJson(body): ValidJson<UpdateMessage>,
 ) -> AppResult<Json<Message>> {
-    let message =
-        service::update_message(&state.db, user.id, channel_id, message_id, &body.content).await?;
+    let message = service::update_message(
+        &state.db,
+        state.storage.as_deref(),
+        user.id,
+        channel_id,
+        message_id,
+        &body.content,
+    )
+    .await?;
     state
         .gateway
         .publish(Dispatch::MessageUpdate(message.clone()))
@@ -461,6 +532,207 @@ async fn delete_message(
         })
         .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/channels/{channel_id}/attachments",
+    tag = "messages",
+    params(("channel_id" = Uuid, Path, description = "Text channel id")),
+    security(("bearer" = [])),
+    request_body = PrepareAttachment,
+    responses(
+        (status = 201, description = "Presigned PUT URL", body = UploadTicket),
+        (status = 400, description = "Bad filename, type, or size"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing SEND_MESSAGES"),
+        (status = 404, description = "Channel not found, or not a member"),
+        (status = 503, description = "File storage is disabled")
+    )
+)]
+async fn prepare_attachment(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+    ValidJson(body): ValidJson<PrepareAttachment>,
+) -> AppResult<(StatusCode, Json<UploadTicket>)> {
+    state.gateway.allow_messages(user.id).await?;
+    let (id, upload_url) = service::prepare_attachment(
+        &state.db,
+        state.storage.as_deref(),
+        user.id,
+        channel_id,
+        &body.filename,
+        &body.content_type,
+        body.size_bytes,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(UploadTicket { id, upload_url })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/channels/{channel_id}/messages/{message_id}/reactions",
+    tag = "messages",
+    params(
+        ("channel_id" = Uuid, Path, description = "Channel id"),
+        ("message_id" = Uuid, Path, description = "Message id")
+    ),
+    security(("bearer" = [])),
+    request_body = React,
+    responses(
+        (status = 200, description = "Reaction added, or already present", body = Message),
+        (status = 400, description = "Invalid emoji"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing SEND_MESSAGES"),
+        (status = 404, description = "Message not found")
+    )
+)]
+async fn add_reaction(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((channel_id, message_id)): Path<(Uuid, Uuid)>,
+    ValidJson(body): ValidJson<React>,
+) -> AppResult<Json<Message>> {
+    state.gateway.allow_messages(user.id).await?;
+    let message = service::add_reaction(
+        &state.db,
+        state.storage.as_deref(),
+        user.id,
+        channel_id,
+        message_id,
+        &body.emoji,
+    )
+    .await?;
+    state
+        .gateway
+        .publish(Dispatch::MessageUpdate(message.clone()))
+        .await;
+    Ok(Json(message))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}",
+    tag = "messages",
+    params(
+        ("channel_id" = Uuid, Path, description = "Channel id"),
+        ("message_id" = Uuid, Path, description = "Message id"),
+        ("emoji" = String, Path, description = "Percent-encoded emoji")
+    ),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Own reaction removed", body = Message),
+        (status = 400, description = "Invalid emoji"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing SEND_MESSAGES"),
+        (status = 404, description = "Message not found")
+    )
+)]
+async fn remove_reaction(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((channel_id, message_id, emoji)): Path<(Uuid, Uuid, String)>,
+) -> AppResult<Json<Message>> {
+    state.gateway.allow_messages(user.id).await?;
+    let message = service::remove_reaction(
+        &state.db,
+        state.storage.as_deref(),
+        user.id,
+        channel_id,
+        message_id,
+        &emoji,
+    )
+    .await?;
+    state
+        .gateway
+        .publish(Dispatch::MessageUpdate(message.clone()))
+        .await;
+    Ok(Json(message))
+}
+
+#[utoipa::path(
+    get,
+    path = "/guilds/{guild_id}/unreads",
+    tag = "channels",
+    params(("guild_id" = Uuid, Path, description = "Guild id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Text channels with unread messages from other people", body = Vec<Unread>),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Not a member")
+    )
+)]
+async fn list_unreads(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+) -> AppResult<Json<Vec<Unread>>> {
+    Ok(Json(
+        service::list_unreads(&state.db, user.id, guild_id).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/channels/{channel_id}/read",
+    tag = "messages",
+    params(("channel_id" = Uuid, Path, description = "Text channel id")),
+    security(("bearer" = [])),
+    request_body = MarkRead,
+    responses(
+        (status = 204, description = "Read cursor moved forward, or already ahead"),
+        (status = 400, description = "Message is not in this channel"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Channel not found, or not a member")
+    )
+)]
+async fn mark_read(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(channel_id): Path<Uuid>,
+    ValidJson(body): ValidJson<MarkRead>,
+) -> AppResult<StatusCode> {
+    service::mark_read(&state.db, user.id, channel_id, body.message_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/guilds/{guild_id}/search",
+    tag = "messages",
+    params(
+        ("guild_id" = Uuid, Path, description = "Guild id"),
+        ("q" = String, Query, description = "Substring, 2..=80 characters")
+    ),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "Newest matching messages", body = Vec<Message>),
+        (status = 400, description = "Query length is out of range"),
+        (status = 401, description = "Missing or invalid token"),
+        (status = 403, description = "Missing VIEW_CHANNEL"),
+        (status = 404, description = "Not a member")
+    )
+)]
+async fn search_messages(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(guild_id): Path<Uuid>,
+    Query(query): Query<SearchQuery>,
+) -> AppResult<Json<Vec<Message>>> {
+    state.gateway.allow_messages(user.id).await?;
+    Ok(Json(
+        service::search(
+            &state.db,
+            state.storage.as_deref(),
+            user.id,
+            guild_id,
+            &query.q,
+        )
+        .await?,
+    ))
 }
 
 struct SecurityAddon;
@@ -502,6 +774,12 @@ impl utoipa::Modify for SecurityAddon {
         assign_role,
         list_messages,
         create_message,
+        prepare_attachment,
+        add_reaction,
+        remove_reaction,
+        list_unreads,
+        mark_read,
+        search_messages,
         join_voice,
         sfu_ice,
         update_message,

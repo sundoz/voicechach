@@ -1,0 +1,18 @@
+# Один узел для локального S3. Секреты здесь только для разработки.
+metadata_dir = "/tmp/garage/meta"
+data_dir = "/tmp/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" # example
+
+[s3_api]
+s3_region = "us-east-1"
+api_bind_addr = "0.0.0.0:9000"
+root_domain = ".s3.garage.localhost"
+
+[admin]
+api_bind_addr = "127.0.0.1:3903"
+admin_token = "garage-admin-example-token" # example
+metrics_token = "garage-metrics-example-token" # example

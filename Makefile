@@ -1,7 +1,7 @@
 .PHONY: deps down run web test lint fmt check docker migrate migration prepare
 
-deps:            ## Поднять Postgres и Redis
-	docker compose up -d postgres redis
+deps:            ## Поднять Postgres, Redis и Garage
+	docker compose up -d postgres redis garage
 
 down:            ## Остановить окружение
 	docker compose down

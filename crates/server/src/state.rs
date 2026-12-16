@@ -18,6 +18,7 @@ pub struct AppState {
     pub voice: Option<Arc<crate::config::VoiceSettings>>,
     pub sfu_turn: Option<Arc<crate::config::TurnSettings>>,
     pub sfu_socket: Option<std::path::PathBuf>,
+    pub storage: Option<Arc<crate::storage::Store>>,
 }
 
 impl AppState {
@@ -51,6 +52,9 @@ impl AppState {
                 "sfu_turn requires sfu_socket"
             );
         }
+        if let Some(storage) = &settings.storage {
+            crate::storage::validate(storage)?;
+        }
         for turn in [
             settings.sfu_turn.as_ref(),
             settings.voice.as_ref().and_then(|v| v.turn.as_ref()),
@@ -72,11 +76,20 @@ impl AppState {
                 "TURN requires a distinct secret of at least 32 bytes"
             );
         }
+        let storage = match &settings.storage {
+            Some(storage) => Some(Arc::new(
+                crate::storage::Store::connect(storage)
+                    .await
+                    .context("storage")?,
+            )),
+            None => None,
+        };
         Ok(Self {
             db,
             voice: settings.voice.clone().map(Arc::new),
             sfu_turn: settings.sfu_turn.clone().map(Arc::new),
             sfu_socket: settings.sfu_socket.clone(),
+            storage,
             jwt: Arc::new(Jwt::new(
                 &auth.jwt_secret,
                 chrono::Duration::seconds(auth.access_token_ttl_secs),
