@@ -74,6 +74,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: npm --prefix web ci
+      - run: npm --prefix web test
       - run: npm --prefix web run build
       - run: VITE_VOICE_BACKEND=str0m npm --prefix web run build
       - run: cargo build --workspace

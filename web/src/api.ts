@@ -31,6 +31,16 @@ export class ApiError extends Error {
 }
 
 const REFRESH_KEY = "voicechach.refresh";
+// Поколение меняется при входе, но сохраняется при ротации токена.
+const SESSION_KEY = "voicechach.session";
+let sessionId = localStorage.getItem(SESSION_KEY);
+
+function checkSession(expected: string | null): void {
+  if (expected !== sessionId || expected !== localStorage.getItem(SESSION_KEY)) {
+    throw new ApiError(401, "unauthorized", "session changed");
+  }
+}
+
 const REFRESH_LOCK = "voicechach.refresh";
 
 let accessToken: string | null = null;
@@ -50,9 +60,12 @@ function readStoredRefresh(): string | null {
 
 /** Другая вкладка обновила или стёрла общий refresh-токен. */
 window.addEventListener("storage", (event) => {
-  if (event.key !== REFRESH_KEY) return;
-  refreshToken = event.newValue;
-  if (!event.newValue) {
+  if (event.key !== REFRESH_KEY && event.key !== SESSION_KEY && event.key !== null) return;
+  const current = localStorage.getItem(SESSION_KEY);
+  refreshToken = localStorage.getItem(REFRESH_KEY);
+  if (current !== sessionId || !refreshToken) {
+    sessionId = current;
+    refreshFlight = null;
     accessToken = null;
     sessionLost?.();
   }
@@ -79,7 +92,12 @@ function remember(tokens: Tokens): void {
 export function clearSession(): void {
   accessToken = null;
   refreshToken = null;
-  localStorage.removeItem(REFRESH_KEY);
+  refreshFlight = null;
+  if (localStorage.getItem(SESSION_KEY) === sessionId) {
+    localStorage.removeItem(REFRESH_KEY);
+    localStorage.removeItem(SESSION_KEY);
+  }
+  sessionId = null;
   sessionStorage.removeItem(REFRESH_KEY);
 }
 
@@ -130,8 +148,10 @@ async function raw(path: string, options: RequestOptions, token: string | null):
 }
 
 async function refresh(): Promise<Tokens> {
+  const expected = sessionId;
   if (!refreshFlight) {
-    refreshFlight = withRefreshLock(async () => {
+    const flight = withRefreshLock(async () => {
+      checkSession(expected);
       const token = localStorage.getItem(REFRESH_KEY);
       if (!token) throw new ApiError(401, "unauthorized", "session expired");
       refreshToken = token;
@@ -142,11 +162,17 @@ async function refresh(): Promise<Tokens> {
         throw new ApiError(401, "unauthorized", "session expired");
       }
       const tokens = (await response.json()) as Tokens;
+      checkSession(expected);
+      // Пока сервер отвечал, пользователь мог выйти или сменить аккаунт.
+      if (localStorage.getItem(REFRESH_KEY) !== token) {
+        throw new ApiError(401, "unauthorized", "session changed");
+      }
       remember(tokens);
       return tokens;
     }).finally(() => {
-      refreshFlight = null;
+      if (refreshFlight === flight) refreshFlight = null;
     });
+    refreshFlight = flight;
   }
   return refreshFlight;
 }
@@ -160,9 +186,12 @@ export async function ensureAccess(force = false): Promise<string> {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const useAuth = options.auth !== false && path !== "/auth/refresh";
+  const expected = sessionId;
   let response = await raw(path, options, useAuth ? accessToken : null);
   if (response.status === 401 && useAuth && refreshToken) {
+    checkSession(expected);
     await refresh();
+    checkSession(expected);
     response = await raw(path, options, accessToken);
   }
   if (response.status === 204) return undefined as T;
@@ -174,6 +203,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 }
 
 function keep(result: AuthResponse): User {
+  refreshFlight = null;
+  sessionId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  localStorage.setItem(SESSION_KEY, sessionId);
   remember(result);
   return result.user;
 }
