@@ -1,8 +1,7 @@
 //! Рассылка и presence через Redis. Несколько процессов подписываются на один
 //! канал, локальный `broadcast` только раздаёт кадры сокетам этого процесса.
 //!
-//! Упавший процесс не вызывает `leave`. Лишняя единица в счётчике
-//! сохраняется и после повторного входа. Уборки по таймауту нет.
+//! Каждый сокет продлевает свою запись. Любой процесс может убрать просроченные.
 
 use std::{
     collections::HashMap,
@@ -19,27 +18,6 @@ use super::{Dispatch, Presence, PresenceStatus};
 
 const CAPACITY: usize = 256;
 use crate::{config::RateLimitSettings, error::AppError};
-
-const JOIN_SRC: &str = r#"
-local n = redis.call('INCR', KEYS[1])
-redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
-return n
-"#;
-
-const LEAVE_SRC: &str = r#"
-local name = redis.call('HGET', KEYS[2], ARGV[1]) or ''
-if redis.call('EXISTS', KEYS[1]) == 0 then
-  redis.call('HDEL', KEYS[2], ARGV[1])
-  return '0'
-end
-local n = redis.call('DECR', KEYS[1])
-if n <= 0 then
-  redis.call('DEL', KEYS[1])
-  redis.call('HDEL', KEYS[2], ARGV[1])
-  return '1:' .. name
-end
-return '0'
-"#;
 
 // Токены пишем строкой: Redis превратил бы число Lua в целое и съел бы дробный остаток.
 const TAKE_SRC: &str = r#"
@@ -68,8 +46,45 @@ redis.call('PEXPIRE', KEYS[1], math.ceil(capacity / per_ms))
 return ok
 "#;
 
-static JOIN: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(JOIN_SRC));
-static LEAVE: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(LEAVE_SRC));
+static PRESENCE: LazyLock<redis::Script> =
+    LazyLock::new(|| redis::Script::new(include_str!("presence.lua")));
+
+#[derive(Clone)]
+struct Registry {
+    conn: redis::aio::ConnectionManager,
+    prefix: String,
+}
+
+impl Registry {
+    async fn apply(
+        &self,
+        action: &str,
+        user: Uuid,
+        socket: Uuid,
+        name: &str,
+    ) -> redis::RedisResult<usize> {
+        PRESENCE
+            .key(format!("{}:v2:leases", self.prefix))
+            .key(format!("{}:v2:counts", self.prefix))
+            .key(format!("{}:v2:names", self.prefix))
+            .key(format!("{}:events", self.prefix))
+            .arg(action)
+            .arg(user.to_string())
+            .arg(socket.to_string())
+            .arg(name)
+            .arg(45)
+            .invoke_async(&mut self.conn.clone())
+            .await
+    }
+
+    async fn sweep(&self) -> redis::RedisResult<()> {
+        while self.apply("sweep", Uuid::nil(), Uuid::nil(), "").await? == 256 {
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+}
+
 static TAKE: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(TAKE_SRC));
 
 #[derive(Clone)]
@@ -80,6 +95,8 @@ pub struct Hub {
     limits: RateLimitSettings,
     // Последняя копия Hub обрывает подписку.
     _listener: Arc<Listener>,
+    registry: Registry,
+    _sweeper: Arc<Listener>,
 }
 
 struct Listener(tokio::task::JoinHandle<()>);
@@ -111,6 +128,21 @@ impl Hub {
             listen(client, channel, listener_events, ready_tx).await;
         });
         let listener = Arc::new(Listener(handle));
+        let registry = Registry {
+            conn: commands.clone(),
+            prefix: prefix.to_owned(),
+        };
+        registry.sweep().await?;
+        let worker = registry.clone();
+        let sweeper = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if let Err(error) = worker.sweep().await {
+                    tracing::warn!(%error, "presence sweep failed");
+                }
+            }
+        });
+        let sweeper = Arc::new(Listener(sweeper));
         match ready_rx.await {
             Ok(Ok(())) => Ok(Self {
                 events,
@@ -118,6 +150,8 @@ impl Hub {
                 prefix: prefix.to_owned(),
                 limits: limits.clone(),
                 _listener: listener,
+                registry,
+                _sweeper: sweeper,
             }),
             Ok(Err(error)) => anyhow::bail!("redis subscribe: {error}"),
             Err(_) => anyhow::bail!("redis listener stopped before subscribe"),
@@ -143,41 +177,20 @@ impl Hub {
         }
     }
 
-    /// `true`, если это первое соединение пользователя среди всех процессов.
-    pub async fn join(&self, user_id: Uuid, username: &str) -> anyhow::Result<bool> {
-        let count_key = self.count_key(user_id);
-        let names_key = self.names_key();
-        let mut conn = self.commands.clone();
-        let mut call = JOIN.key(&count_key);
-        call.key(&names_key).arg(user_id.to_string()).arg(username);
-        let n: i64 = call
-            .invoke_async(&mut conn)
-            .await
-            .context("presence join")?;
-        Ok(n == 1)
+    pub async fn renew(&self, user: Uuid, socket: Uuid, name: &str) -> anyhow::Result<()> {
+        self.registry.apply("renew", user, socket, name).await?;
+        Ok(())
     }
 
-    /// Имя, если это было последнее соединение и пользователя нужно показать оффлайн.
-    pub async fn leave(&self, user_id: Uuid) -> anyhow::Result<Option<String>> {
-        let count_key = self.count_key(user_id);
-        let names_key = self.names_key();
-        let mut conn = self.commands.clone();
-        let mut call = LEAVE.key(&count_key);
-        call.key(&names_key).arg(user_id.to_string());
-        let flag: String = call
-            .invoke_async(&mut conn)
-            .await
-            .context("presence leave")?;
-        Ok(flag
-            .strip_prefix("1:")
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned))
+    pub async fn leave(&self, user: Uuid, socket: Uuid) -> anyhow::Result<()> {
+        self.registry.apply("leave", user, socket, "").await?;
+        Ok(())
     }
 
     pub async fn online(&self) -> anyhow::Result<Vec<Presence>> {
         let mut conn = self.commands.clone();
         let names: HashMap<String, String> = conn
-            .hgetall(self.names_key())
+            .hgetall(format!("{}:v2:names", self.prefix))
             .await
             .context("presence list")?;
         let mut people = Vec::with_capacity(names.len());
@@ -253,14 +266,6 @@ impl Hub {
 
     fn events_channel(&self) -> String {
         format!("{}:events", self.prefix)
-    }
-
-    fn names_key(&self) -> String {
-        format!("{}:presence", self.prefix)
-    }
-
-    fn count_key(&self, user_id: Uuid) -> String {
-        format!("{}:n:{user_id}", self.prefix)
     }
 
     fn limit_key(&self, bucket: &str) -> String {
@@ -348,5 +353,49 @@ mod tests {
             .await
             .unwrap();
         assert!((170_000..=180_001).contains(&ttl), "ttl={ttl}");
+    }
+
+    #[tokio::test]
+    async fn expired_socket_does_not_evict_another_instance() {
+        let settings = crate::config::Settings::load().unwrap();
+        let prefix = Uuid::now_v7().to_string();
+        let connect = || Hub::connect(&settings.redis.url, &prefix, &settings.rate_limit);
+        let first = connect().await.unwrap();
+        let second = connect().await.unwrap();
+        let mut events = second.subscribe();
+        let user = Uuid::now_v7();
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        first.renew(user, a, "alice").await.unwrap();
+        second.renew(user, b, "alice").await.unwrap();
+        second.renew(user, b, "alice").await.unwrap();
+        drop(first);
+
+        // Move Redis deadlines instead of sleeping for a full lease.
+        for socket in [a, b] {
+            let _: usize = second
+                .commands
+                .clone()
+                .zadd(format!("{prefix}:v2:leases"), format!("{user}:{socket}"), 0)
+                .await
+                .unwrap();
+            second.registry.sweep().await.unwrap();
+            second.leave(user, socket).await.unwrap(); // late, duplicate close
+            assert_eq!(
+                second.online().await.unwrap().len(),
+                usize::from(socket == a)
+            );
+        }
+        for online in [true, false] {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let Dispatch::PresenceUpdate(person) = event else {
+                panic!("expected presence")
+            };
+            assert_eq!(person.user_id, user);
+            assert_eq!(matches!(person.status, PresenceStatus::Online), online);
+        }
     }
 }

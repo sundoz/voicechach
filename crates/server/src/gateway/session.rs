@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use super::{Dispatch, Hub, Presence, PresenceStatus, Typing};
+use super::{Dispatch, Hub, Typing};
 use crate::{
     chat::{may_type, watch_channel},
     error::AppError,
@@ -58,27 +58,19 @@ pub async fn run(socket: WebSocket, state: AppState) {
     // Локальная подписка раньше publish: кадр вернётся из Redis и не должен
     // обогнать получателя. Своё «онлайн» это соединение отфильтрует.
     let mut events = state.gateway.subscribe();
-    let fresh = match state.gateway.join(user.id, &user.username).await {
-        Ok(fresh) => fresh,
-        Err(error) => {
-            tracing::warn!(%error, "presence join failed");
-            return;
-        }
-    };
+    let socket = Uuid::now_v7();
+    if let Err(error) = state.gateway.renew(user.id, socket, &user.username).await {
+        tracing::warn!(%error, "presence join failed");
+        return;
+    }
     let _guard = OfflineOnDrop {
         hub: state.gateway.clone(),
         user_id: user.id,
+        socket,
     };
-    if fresh {
-        state
-            .gateway
-            .publish(Dispatch::PresenceUpdate(Presence {
-                user_id: user.id,
-                username: user.username.clone(),
-                status: PresenceStatus::Online,
-            }))
-            .await;
-    }
+    let renewal = Duration::from_secs(15);
+    let mut renew = tokio::time::interval_at(tokio::time::Instant::now() + renewal, renewal);
+    renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let presences = state.gateway.online().await.unwrap_or_else(|error| {
         tracing::warn!(%error, "presence list failed");
@@ -103,6 +95,11 @@ pub async fn run(socket: WebSocket, state: AppState) {
             _ = idle.as_mut() => {
                 tracing::debug!(user_id = %user.id, "websocket idle timeout");
                 break;
+            }
+            _ = renew.tick() => {
+                if let Err(error) = state.gateway.renew(user.id, socket, &user.username).await {
+                    tracing::warn!(%error, "presence renewal failed");
+                }
             }
             event = call.next_event() => {
                 if !send_json(&mut sink, &event).await {
@@ -383,6 +380,7 @@ impl Drop for SocketCount {
 }
 
 struct OfflineOnDrop {
+    socket: Uuid,
     hub: Hub,
     user_id: Uuid,
 }
@@ -391,18 +389,10 @@ impl Drop for OfflineOnDrop {
     fn drop(&mut self) {
         let hub = self.hub.clone();
         let user_id = self.user_id;
+        let socket = self.socket;
         tokio::spawn(async move {
-            match hub.leave(user_id).await {
-                Ok(Some(username)) => {
-                    hub.publish(Dispatch::PresenceUpdate(Presence {
-                        user_id,
-                        username,
-                        status: PresenceStatus::Offline,
-                    }))
-                    .await;
-                }
-                Ok(None) => {}
-                Err(error) => tracing::warn!(%error, "presence leave failed"),
+            if let Err(error) = hub.leave(user_id, socket).await {
+                tracing::warn!(%error, "presence leave failed");
             }
         });
     }
