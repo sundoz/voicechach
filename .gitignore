@@ -25,6 +25,9 @@ rustc-ice-*.txt
 
 # Local env
 .env
+deploy/*.env
+deploy/backups/
+deploy/__pycache__/
 
 # Web client
 web/node_modules

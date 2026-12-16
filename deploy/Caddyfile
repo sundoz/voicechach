@@ -1,0 +1,7 @@
+{
+	email {$ACME_EMAIL:voicechach@example.com}
+	http_port {$HTTP_PORT:9080}
+	https_port {$HTTPS_PORT:8443}
+}
+
+import /etc/caddy/site.caddy

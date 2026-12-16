@@ -58,6 +58,57 @@ make run
 забирает метрики с порта 8080 на хосте, поэтому одновременно нужен один сервер:
 либо `make run`, либо контейнер.
 
+## Деплой
+
+Стенд повторяет то, что поднимается на сервере: Postgres, Redis, Garage, API и
+Caddy. Наружу открыты только HTTP и HTTPS Caddy. Клиент — собранный `web/`, не
+Vite. API применяет миграции при старте. `/metrics` снаружи нет.
+
+```bash
+make deploy          # https://localhost:8443, сертификат Caddy
+python3 deploy/smoke.py
+make deploy-down     # остановить, тома не удалять
+```
+
+Браузер не доверяет внутреннему корню Caddy. Файл лежит в контейнере
+`edge` по пути `/data/caddy/pki/authorities/local/root.crt`. Для `curl` укажите
+его через `--cacert`. Секреты локального стенда — `deploy/local.env`, его
+создаёт `make deploy` и в git он не попадает.
+
+На сервере файл окружения называется `.env` и лежит рядом с `compose.yml`.
+Для staging и production его собирает `deploy/init-env.sh`: перед первым
+запуском замените домен и почту для Let's Encrypt. Два стенда на одной машине
+не делят порты 80 и 443 — у второго поменяйте `HTTP_PORT`, `HTTPS_PORT` и
+`SITE_ADDRESS`.
+
+```bash
+OWNER=sundoz ./deploy/init-env.sh /opt/voicechach/.env production
+# SITE_ADDRESS, PUBLIC_URL, ACME_EMAIL
+docker compose --env-file .env -f compose.yml up -d
+```
+
+Garage записывает ключ S3 при первом старте. Позже смена
+`GARAGE_ACCESS_KEY` в env не меняет ключ в бакете. Дамп и восстановление:
+
+```bash
+./deploy/backup.sh
+RESTORE_CONFIRM=yes ./deploy/restore.sh deploy/backups/voicechach-20261216T120000Z.sql
+```
+
+Имя файла — время UTC. Восстановление останавливает API, заливает дамп и
+запускает API снова.
+
+CI на `main` публикует `ghcr.io/<owner>/voicechach-server` и
+`ghcr.io/<owner>/voicechach-edge` с тегами `main` и SHA коммита. Пакет GHCR
+по умолчанию закрытый: на сервере один раз выполните `docker login ghcr.io`
+или откройте пакет. Workflow Deploy в GitHub Actions копирует файлы стенда и
+запускает выбранный тег. В окружениях `staging` и `production` нужны секреты
+`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`.
+`DEPLOY_PATH` необязателен, по умолчанию `/opt/voicechach`. Файл `.env` на
+сервер кладёте вы, не workflow.
+
+Голос в этот Compose не входит.
+
 ## Голосовые каналы на локальном компьютере
 
 Для звонков запустите API с дополнительным файлом Compose и отдельно веб-клиент.
@@ -271,7 +322,7 @@ crates/server/        HTTP API
     routes/           сборка роутера, health
   tests/              интеграционные тесты
 load/                 k6: отправка сообщений
-deploy/               Garage, Prometheus, Tempo, Grafana, алерты
+deploy/               стенд Caddy, бэкап, Garage, Prometheus, Tempo, Grafana
 compose.observe.yml   локальный стек наблюдаемости
 migrations/           SQL-миграции sqlx
 .sqlx/                офлайн-схема для проверки запросов без БД
