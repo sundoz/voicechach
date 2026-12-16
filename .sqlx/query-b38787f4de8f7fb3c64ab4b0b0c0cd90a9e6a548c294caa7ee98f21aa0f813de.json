@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE users\n        SET avatar_key = NULL, avatar_type = NULL, updated_at = now()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b38787f4de8f7fb3c64ab4b0b0c0cd90a9e6a548c294caa7ee98f21aa0f813de"
+}

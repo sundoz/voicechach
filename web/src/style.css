@@ -343,7 +343,48 @@ input:focus {
 }
 
 .msg {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  column-gap: 0.65rem;
+  align-items: start;
   padding: 0.65rem 0.8rem;
+}
+
+.avatar {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--panel);
+}
+
+.avatar-fallback {
+  display: grid;
+  place-items: center;
+  color: var(--accent-ink);
+  background: var(--accent);
+  font-size: 0.85rem;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.who .avatar {
+  width: 1.4rem;
+  height: 1.4rem;
+  font-size: 0.7rem;
+}
+
+.avatar-pick {
+  cursor: pointer;
+}
+
+.avatar-pick input {
+  display: none;
 }
 
 .msg-meta {

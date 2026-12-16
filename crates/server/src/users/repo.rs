@@ -3,10 +3,10 @@
 //! `query_as!` проверяет запрос против реальной схемы во время компиляции:
 //! опечатка в имени колонки или несовпадение типов — ошибка `cargo build`.
 
-use sqlx::PgExecutor;
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
-use super::User;
+use super::UserRow;
 
 pub struct NewUser<'a> {
     pub username: &'a str,
@@ -19,13 +19,13 @@ pub struct Credentials {
     pub password_hash: String,
 }
 
-pub async fn insert(db: impl PgExecutor<'_>, new: NewUser<'_>) -> sqlx::Result<User> {
+pub async fn insert(db: impl PgExecutor<'_>, new: NewUser<'_>) -> sqlx::Result<UserRow> {
     sqlx::query_as!(
-        User,
+        UserRow,
         r#"
         INSERT INTO users (id, username, email, password_hash)
         VALUES ($1, $2, $3, $4)
-        RETURNING id, username, email, display_name, created_at
+        RETURNING id, username, email, display_name, created_at, avatar_key, avatar_type
         "#,
         Uuid::now_v7(),
         new.username,
@@ -36,14 +36,59 @@ pub async fn insert(db: impl PgExecutor<'_>, new: NewUser<'_>) -> sqlx::Result<U
     .await
 }
 
-pub async fn find_by_id(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<User>> {
+pub async fn find_by_id(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<UserRow>> {
     sqlx::query_as!(
-        User,
-        "SELECT id, username, email, display_name, created_at FROM users WHERE id = $1",
+        UserRow,
+        r#"
+        SELECT id, username, email, display_name, created_at, avatar_key, avatar_type
+        FROM users WHERE id = $1
+        "#,
         id,
     )
     .fetch_optional(db)
     .await
+}
+
+/// Ставит аватар и возвращает предыдущий ключ, если он был и это не тот же объект.
+pub async fn set_avatar(
+    db: &PgPool,
+    id: Uuid,
+    key: &str,
+    content_type: &str,
+) -> sqlx::Result<Option<String>> {
+    let previous = sqlx::query_scalar!("SELECT avatar_key FROM users WHERE id = $1", id,)
+        .fetch_one(db)
+        .await?;
+    sqlx::query!(
+        r#"
+        UPDATE users
+        SET avatar_key = $2, avatar_type = $3, updated_at = now()
+        WHERE id = $1
+        "#,
+        id,
+        key,
+        content_type,
+    )
+    .execute(db)
+    .await?;
+    Ok(previous.filter(|old| old != key))
+}
+
+pub async fn clear_avatar(db: &PgPool, id: Uuid) -> sqlx::Result<Option<String>> {
+    let previous = sqlx::query_scalar!("SELECT avatar_key FROM users WHERE id = $1", id,)
+        .fetch_one(db)
+        .await?;
+    sqlx::query!(
+        r#"
+        UPDATE users
+        SET avatar_key = NULL, avatar_type = NULL, updated_at = now()
+        WHERE id = $1
+        "#,
+        id,
+    )
+    .execute(db)
+    .await?;
+    Ok(previous)
 }
 
 /// Ищет по username или email без учёта регистра.

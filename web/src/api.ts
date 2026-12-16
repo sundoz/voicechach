@@ -4,6 +4,7 @@ export type User = {
   email: string;
   display_name: string | null;
   created_at: string;
+  avatar_url: string | null;
 };
 
 export type Tokens = {
@@ -209,6 +210,26 @@ export async function me(): Promise<User> {
   return request<User>("/users/@me");
 }
 
+export async function uploadAvatar(file: File): Promise<User> {
+  const contentType = contentTypeOf(file).trim().toLowerCase();
+  const ticket = await request<{ id: string; upload_url: string }>("/users/@me/avatar", {
+    body: { content_type: contentType, size_bytes: file.size },
+  });
+  const put = await fetch(ticket.upload_url, {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body: new Blob([await file.arrayBuffer()]),
+  });
+  if (!put.ok) throw new ApiError(put.status, "upload", "не удалось загрузить файл");
+  return request<User>("/users/@me/avatar/complete", {
+    body: { id: ticket.id, content_type: contentType, size_bytes: file.size },
+  });
+}
+
+export function clearAvatar(): Promise<User> {
+  return request<User>("/users/@me/avatar", { method: "DELETE" });
+}
+
 export async function restore(): Promise<User | null> {
   if (!refreshToken) return null;
   try {
@@ -222,6 +243,7 @@ export async function restore(): Promise<User | null> {
 export type DirectUser = {
   id: string;
   username: string;
+  avatar_url?: string | null;
 };
 
 export type DirectChannel = {
@@ -276,6 +298,7 @@ export type ChatMessage = {
   attachments?: Attachment[];
   reactions?: Reaction[];
   mentions?: Mention[];
+  author_avatar_url?: string | null;
 };
 
 export type Unread = {
@@ -456,7 +479,8 @@ export function explain(error: unknown): string {
     "too many attachments": "не больше четырёх файлов",
     "too many unfinished uploads": "слишком много незавершённых загрузок",
     "unsupported content type": "такой тип файла не принимается",
-    "file is too large": "файл больше 8 МБ",
+    "file is too large": "файл больше допустимого размера",
+    "avatar was not uploaded": "аватар не загрузился",
     "filename is invalid": "имя файла не подходит",
     "emoji is invalid": "такая реакция не подходит",
     "query must be 2..=80 characters": "запрос: от 2 до 80 символов",

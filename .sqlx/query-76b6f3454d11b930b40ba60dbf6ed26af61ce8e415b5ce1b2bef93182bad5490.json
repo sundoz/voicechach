@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, username, email, display_name, created_at FROM users WHERE id = $1",
+  "query": "\n        SELECT id, username, email, display_name, created_at, avatar_key, avatar_type\n        FROM users WHERE id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,28 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "avatar_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "avatar_key"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "avatar_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "avatar_type"
+          }
+        }
       }
     ],
     "parameters": {
@@ -69,8 +91,10 @@
       false,
       false,
       true,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "c1365aba2e0555cabc10c58c49d00cccbec27d9bc91392151b28a90dda094374"
+  "hash": "76b6f3454d11b930b40ba60dbf6ed26af61ce8e415b5ce1b2bef93182bad5490"
 }

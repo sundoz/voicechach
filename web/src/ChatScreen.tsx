@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import {
   ackRead,
   addReaction,
+  clearAvatar,
   createChannel,
   createGuild,
   deleteMessage,
@@ -21,6 +22,7 @@ import {
   removeReaction,
   searchMessages,
   sendMessage,
+  uploadAvatar,
   uploadAttachment,
   type Channel,
   type ChatMessage,
@@ -65,6 +67,7 @@ export function ChatScreen({
   const [unreads, setUnreads] = useState<Record<string, number>>({});
   const [pending, setPending] = useState<{ id: string; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(user.avatar_url);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<ChatMessage[] | null>(null);
 
@@ -378,6 +381,35 @@ export function ChatScreen({
     });
   }
 
+  function applyOwnAvatar(url: string | null): void {
+    setAvatarUrl(url);
+    setMessages((current) =>
+      current.map((item) =>
+        item.author_id === user.id ? { ...item, author_avatar_url: url } : item,
+      ),
+    );
+    setDms((current) =>
+      current.map((item) =>
+        item.peer.id === user.id ? { ...item, peer: { ...item.peer, avatar_url: url } } : item,
+      ),
+    );
+  }
+
+  async function pickAvatar(file: File | undefined): Promise<void> {
+    if (!file) return;
+    await run(async () => {
+      const updated = await uploadAvatar(file);
+      applyOwnAvatar(updated.avatar_url);
+    });
+  }
+
+  async function removeAvatar(): Promise<void> {
+    await run(async () => {
+      const updated = await clearAvatar();
+      applyOwnAvatar(updated.avatar_url);
+    });
+  }
+
   async function submitChannel(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (!guildId) return;
@@ -582,7 +614,10 @@ export function ChatScreen({
                 });
               }}
             >
-              {item.peer.username}
+              <span className="who">
+                <Avatar name={item.peer.username} url={item.peer.avatar_url} />
+                {item.peer.username}
+              </span>
               {(unreads[item.id] ?? 0) > 0 ? (
                 <span className="unread">{unreads[item.id]}</span>
               ) : null}
@@ -629,7 +664,21 @@ export function ChatScreen({
             </button>
           </form>
           <div className="me-row">
-            <p className="me">{user.username}</p>
+            <label className="who avatar-pick">
+              <Avatar name={user.username} url={avatarUrl} />
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp"
+                aria-label="аватар"
+                disabled={busy}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  void pickAvatar(file);
+                }}
+              />
+              <span className="me">{user.username}</span>
+            </label>
             <button
               className="ghost"
               type="button"
@@ -642,6 +691,18 @@ export function ChatScreen({
               выйти
             </button>
           </div>
+          {avatarUrl ? (
+            <button
+              className="ghost"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                void removeAvatar();
+              }}
+            >
+              убрать аватар
+            </button>
+          ) : null}
         </div>
       </aside>
       <aside className="col">
@@ -652,7 +713,10 @@ export function ChatScreen({
         <div className="col-scroll">
           {!guild && dm ? (
             <button className="nav" type="button" aria-current="true">
-              {dm.peer.username}
+              <span className="who">
+                <Avatar name={dm.peer.username} url={dm.peer.avatar_url} />
+                {dm.peer.username}
+              </span>
             </button>
           ) : !guild ? (
             <p className="hint">Сначала выберите сервер.</p>
@@ -807,6 +871,8 @@ export function ChatScreen({
           ) : (
             messages.map((message) => (
               <article key={message.id} className="msg">
+                <Avatar name={message.author_username} url={message.author_avatar_url} />
+                <div>
                 <div className="msg-meta">
                   <strong>{message.author_username}</strong>
                   <time dateTime={message.created_at}>{formatTime(message.created_at)}</time>
@@ -888,6 +954,7 @@ export function ChatScreen({
                     </button>
                   </div>
                 ) : null}
+                </div>
               </article>
             ))
           )}
@@ -953,6 +1020,15 @@ export function ChatScreen({
         ) : null}
       </section>
     </div>
+  );
+}
+
+function Avatar({ name, url }: { name: string; url?: string | null }) {
+  if (url) return <img className="avatar" src={url} alt="" />;
+  return (
+    <span className="avatar avatar-fallback" aria-hidden="true">
+      {name.slice(0, 1).toUpperCase()}
+    </span>
   );
 }
 

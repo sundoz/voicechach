@@ -164,7 +164,7 @@ where
         return None;
     };
     match users::repo::find_by_id(&state.db, claims.sub).await {
-        Ok(Some(user)) => Some(user),
+        Ok(Some(row)) => Some(users::present(row, state.storage.as_deref())),
         _ => {
             let _ = send_error(sink, "unauthorized", "invalid token").await;
             None

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO users (id, username, email, password_hash)\n        VALUES ($1, $2, $3, $4)\n        RETURNING id, username, email, display_name, created_at\n        ",
+  "query": "SELECT id, username, avatar_key, avatar_type FROM users WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -27,53 +27,38 @@
       },
       {
         "ordinal": 2,
-        "name": "email",
+        "name": "avatar_key",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "email"
+            "name": "avatar_key"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "display_name",
+        "name": "avatar_type",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "display_name"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
-        "name": "created_at",
-        "type_info": "Timestamptz",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "created_at"
+            "name": "avatar_type"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text",
-        "Text",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
       false,
       false,
-      false,
       true,
-      false
+      true
     ]
   },
-  "hash": "1443ae3389ec36cc71b361e34463622b8d3c255d856cf79ccc5d71911c7a42f9"
+  "hash": "87921ee64702ac8b2ab228ef77183e5eefb0506b5498a03b064cbb60c4e37100"
 }

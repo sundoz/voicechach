@@ -32,7 +32,7 @@ export APP__STORAGE__ACCESS_KEY=voicechach
 export APP__STORAGE__SECRET_KEY=voicechachexample-secret-key-0123456789 # example
 ```
 
-Без этих переменных чат работает, а `POST /channels/{id}/attachments` отвечает 503.
+Без этих переменных чат работает, а `POST /channels/{id}/attachments` и `POST /users/@me/avatar` отвечают 503.
 В образ сервера те же значения уже подставлены: публичный URL указывает на Vite,
 проверка объекта идёт на `http://garage:9000`. Принимаются png, jpeg, gif, webp,
 txt и pdf до 8 МБ, не больше четырёх на сообщение. PUT подписывает тип и длину
@@ -283,6 +283,9 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | POST | `/auth/refresh` | `{refresh_token}` → новая пара токенов (старый гасится) |
 | POST | `/auth/logout` | `{refresh_token}` → отзыв сессии устройства |
 | GET | `/users/@me` | текущий пользователь, `Authorization: Bearer <access_token>` |
+| POST | `/users/@me/avatar` | `{content_type, size_bytes}` → ссылка на загрузку png, jpeg, gif или webp до 2 МБ |
+| POST | `/users/@me/avatar/complete` | `{id, content_type, size_bytes}` после PUT → пользователь с `avatar_url` |
+| DELETE | `/users/@me/avatar` | убрать картинку профиля |
 | POST | `/guilds` | `{name}` → гильдия, создатель становится владельцем |
 | GET | `/guilds` | гильдии текущего пользователя |
 | GET | `/dms` | личные диалоги: собеседник и число непрочитанных |

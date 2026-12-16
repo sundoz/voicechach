@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,\n               m.content, m.reply_to, m.created_at, m.edited_at\n        FROM messages m\n        JOIN users u ON u.id = m.author_id\n        WHERE m.channel_id = $1 AND m.id = $2 AND m.deleted_at IS NULL\n        ",
+  "query": "\n            SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,\n                   m.content, m.reply_to, m.created_at, m.edited_at,\n                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type\n            FROM messages m\n            JOIN users u ON u.id = m.author_id\n            WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND m.id < $2\n            ORDER BY m.id DESC\n            LIMIT $3\n            ",
   "describe": {
     "columns": [
       {
@@ -90,12 +90,35 @@
             "name": "edited_at"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "author_avatar_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "avatar_key"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "author_avatar_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "avatar_type"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -106,8 +129,10 @@
       false,
       true,
       false,
+      true,
+      true,
       true
     ]
   },
-  "hash": "3c5086d372933371cb9796d3ae6d29f6948b2ca9f518cf447cf7ab47e18bf051"
+  "hash": "7d2d0aaa8dd886370d2bd950532b2f88d6ef0ec8dec65a5c142637814db07da0"
 }

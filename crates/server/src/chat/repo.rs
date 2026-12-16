@@ -17,6 +17,8 @@ struct MessageRow {
     reply_to: Option<Uuid>,
     created_at: DateTime<Utc>,
     edited_at: Option<DateTime<Utc>>,
+    author_avatar_key: Option<String>,
+    author_avatar_type: Option<String>,
 }
 
 impl From<MessageRow> for Message {
@@ -33,6 +35,9 @@ impl From<MessageRow> for Message {
             attachments: Vec::new(),
             reactions: Vec::new(),
             mentions: Vec::new(),
+            author_avatar_url: None,
+            author_avatar_key: row.author_avatar_key,
+            author_avatar_type: row.author_avatar_type,
         }
     }
 }
@@ -371,7 +376,8 @@ pub async fn list_messages(
             MessageRow,
             r#"
             SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
-                   m.content, m.reply_to, m.created_at, m.edited_at
+                   m.content, m.reply_to, m.created_at, m.edited_at,
+                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
             FROM messages m
             JOIN users u ON u.id = m.author_id
             WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND m.id < $2
@@ -389,7 +395,8 @@ pub async fn list_messages(
             MessageRow,
             r#"
             SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
-                   m.content, m.reply_to, m.created_at, m.edited_at
+                   m.content, m.reply_to, m.created_at, m.edited_at,
+                   u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
             FROM messages m
             JOIN users u ON u.id = m.author_id
             WHERE m.channel_id = $1 AND m.deleted_at IS NULL
@@ -414,7 +421,8 @@ pub async fn find_message(
         MessageRow,
         r#"
         SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
-               m.content, m.reply_to, m.created_at, m.edited_at
+               m.content, m.reply_to, m.created_at, m.edited_at,
+               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
         FROM messages m
         JOIN users u ON u.id = m.author_id
         WHERE m.channel_id = $1 AND m.id = $2 AND m.deleted_at IS NULL
@@ -844,33 +852,57 @@ struct DirectRow {
     id: Uuid,
     peer_id: Uuid,
     peer_username: String,
+    peer_avatar_key: Option<String>,
+    peer_avatar_type: Option<String>,
     unread: i64,
+}
+
+struct NamedUser {
+    id: Uuid,
+    username: String,
+    avatar_key: Option<String>,
+    avatar_type: Option<String>,
+}
+
+fn named_user(row: NamedUser) -> DirectUser {
+    DirectUser {
+        id: row.id,
+        username: row.username,
+        avatar_url: None,
+        avatar_key: row.avatar_key,
+        avatar_type: row.avatar_type,
+    }
 }
 
 pub async fn find_named_user(
     db: impl PgExecutor<'_>,
     id: Uuid,
 ) -> sqlx::Result<Option<DirectUser>> {
-    sqlx::query_as!(
-        DirectUser,
-        "SELECT id, username FROM users WHERE id = $1",
+    Ok(sqlx::query_as!(
+        NamedUser,
+        "SELECT id, username, avatar_key, avatar_type FROM users WHERE id = $1",
         id,
     )
     .fetch_optional(db)
-    .await
+    .await?
+    .map(named_user))
 }
 
 pub async fn find_named_user_by_username(
     db: impl PgExecutor<'_>,
     username: &str,
 ) -> sqlx::Result<Option<DirectUser>> {
-    sqlx::query_as!(
-        DirectUser,
-        "SELECT id, username FROM users WHERE lower(username) = lower($1)",
+    Ok(sqlx::query_as!(
+        NamedUser,
+        r#"
+        SELECT id, username, avatar_key, avatar_type
+        FROM users WHERE lower(username) = lower($1)
+        "#,
         username,
     )
     .fetch_optional(db)
-    .await
+    .await?
+    .map(named_user))
 }
 
 pub async fn is_recipient(
@@ -973,6 +1005,8 @@ pub async fn list_directs(
         SELECT c.id,
                u.id AS peer_id,
                u.username AS peer_username,
+               u.avatar_key AS peer_avatar_key,
+               u.avatar_type AS peer_avatar_type,
                (
                    SELECT COUNT(m.id) FILTER (
                        WHERE m.deleted_at IS NULL
@@ -1011,6 +1045,9 @@ pub async fn list_directs(
             peer: DirectUser {
                 id: row.peer_id,
                 username: row.peer_username,
+                avatar_url: None,
+                avatar_key: row.peer_avatar_key,
+                avatar_type: row.peer_avatar_type,
             },
             unread: row.unread,
         })
@@ -1047,7 +1084,8 @@ pub async fn search_messages(
         MessageRow,
         r#"
         SELECT m.id, m.channel_id, m.author_id, u.username AS author_username,
-               m.content, m.reply_to, m.created_at, m.edited_at
+               m.content, m.reply_to, m.created_at, m.edited_at,
+               u.avatar_key AS author_avatar_key, u.avatar_type AS author_avatar_type
         FROM messages m
         JOIN channels c ON c.id = m.channel_id
         JOIN users u ON u.id = m.author_id
