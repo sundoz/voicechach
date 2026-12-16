@@ -59,6 +59,15 @@ impl Store {
         action.sign(PUT_TTL).to_string()
     }
 
+    /// GET картинки профиля: браузер показывает её в `<img>`, а не скачивает.
+    pub fn image_url(&self, key: &str, content_type: &str) -> String {
+        let mut action = self.public.get_object(Some(&self.credentials), key);
+        let query = action.query_mut();
+        query.insert("response-content-type", content_type);
+        query.insert("response-content-disposition", "inline");
+        action.sign(GET_TTL).to_string()
+    }
+
     /// GET отдаёт заявленный тип и скачивает файл, а не открывает его как страницу.
     pub fn download_url(&self, key: &str, content_type: &str, filename: &str) -> String {
         let mut action = self.public.get_object(Some(&self.credentials), key);
@@ -159,6 +168,10 @@ impl Store {
             return Ok(false);
         };
         Ok(stored.size == size && stored.content_type == content_type)
+    }
+
+    pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.remove(key).await
     }
 
     async fn remove(&self, key: &str) -> anyhow::Result<()> {

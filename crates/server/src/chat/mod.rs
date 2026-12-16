@@ -109,6 +109,13 @@ pub struct Mention {
 pub struct DirectUser {
     pub id: Uuid,
     pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    /// Ключ бакета до подписи. В JSON и в Redis не уходит.
+    #[serde(skip)]
+    pub avatar_key: Option<String>,
+    #[serde(skip)]
+    pub avatar_type: Option<String>,
 }
 
 /// Личный диалог текущего пользователя с одним собеседником.
@@ -139,6 +146,13 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     #[serde(default)]
     pub mentions: Vec<Mention>,
+    /// Текущая картинка автора, не снимок на момент отправки.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar_url: Option<String>,
+    #[serde(skip)]
+    pub author_avatar_key: Option<String>,
+    #[serde(skip)]
+    pub author_avatar_type: Option<String>,
 }
 
 /// Сколько чужих сообщений в канале новее курсора прочтения.

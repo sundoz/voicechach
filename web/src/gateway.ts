@@ -16,7 +16,7 @@ type Handlers = {
   onMessageDelete: (id: string, channelId: string) => void;
   onDirectOpen: (opened: {
     channel_id: string;
-    users: { id: string; username: string }[];
+    users: { id: string; username: string; avatar_url?: string | null }[];
   }) => void;
   onLagged: (channelId: string) => void;
 };
@@ -139,7 +139,10 @@ export function connectGateway(handlers: Handlers): Gateway {
       if (frame.event === "PRESENCE_UPDATE") handlers.onPresence(frame.data as Presence);
       if (frame.event === "DIRECT_OPEN") {
         handlers.onDirectOpen(
-          frame.data as { channel_id: string; users: { id: string; username: string }[] },
+          frame.data as {
+            channel_id: string;
+            users: { id: string; username: string; avatar_url?: string | null }[];
+          },
         );
       }
     };

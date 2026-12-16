@@ -524,31 +524,55 @@ pub struct OpenedDirect {
     pub created: bool,
 }
 
-pub async fn list_directs(db: &PgPool, user_id: Uuid) -> AppResult<Vec<DirectChannel>> {
-    Ok(repo::list_directs(db, user_id).await?)
+pub async fn list_directs(
+    db: &PgPool,
+    store: Option<&Store>,
+    user_id: Uuid,
+) -> AppResult<Vec<DirectChannel>> {
+    let mut channels = repo::list_directs(db, user_id).await?;
+    for channel in &mut channels {
+        sign_direct(&mut channel.peer, store);
+    }
+    Ok(channels)
 }
 
-pub async fn open_direct(db: &PgPool, user_id: Uuid, username: &str) -> AppResult<OpenedDirect> {
-    let me = repo::find_named_user(db, user_id)
+pub async fn open_direct(
+    db: &PgPool,
+    store: Option<&Store>,
+    user_id: Uuid,
+    username: &str,
+) -> AppResult<OpenedDirect> {
+    let mut me = repo::find_named_user(db, user_id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let peer = repo::find_named_user_by_username(db, username)
+    let mut peer = repo::find_named_user_by_username(db, username)
         .await?
         .ok_or(AppError::NotFound)?;
+    sign_direct(&mut me, store);
+    sign_direct(&mut peer, store);
     if peer.id == me.id {
         return Err(AppError::BadRequest("cannot message yourself".into()));
     }
     let (channel_id, created) = repo::open_direct_channel(db, me.id, peer.id).await?;
-    let channel = repo::list_directs(db, me.id)
+    let mut channel = repo::list_directs(db, me.id)
         .await?
         .into_iter()
         .find(|item| item.id == channel_id)
         .ok_or(AppError::NotFound)?;
+    sign_direct(&mut channel.peer, store);
     Ok(OpenedDirect {
         channel,
         users: vec![me, peer],
         created,
     })
+}
+
+fn sign_direct(user: &mut DirectUser, store: Option<&Store>) {
+    user.avatar_url = crate::users::avatar_url(
+        store,
+        user.avatar_key.as_deref(),
+        user.avatar_type.as_deref(),
+    );
 }
 
 pub async fn list_unreads(db: &PgPool, user_id: Uuid, guild_id: Uuid) -> AppResult<Vec<Unread>> {
@@ -675,6 +699,11 @@ async fn hydrate(db: &PgPool, store: Option<&Store>, messages: &mut [Message]) -
             .filter(|(id, _)| *id == message.id)
             .map(|(_, mention)| mention.clone())
             .collect();
+        message.author_avatar_url = crate::users::avatar_url(
+            store,
+            message.author_avatar_key.as_deref(),
+            message.author_avatar_type.as_deref(),
+        );
     }
     Ok(())
 }

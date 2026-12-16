@@ -196,7 +196,9 @@ async fn list_directs(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> AppResult<Json<Vec<DirectChannel>>> {
-    Ok(Json(service::list_directs(&state.db, user.id).await?))
+    Ok(Json(
+        service::list_directs(&state.db, state.storage.as_deref(), user.id).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -220,7 +222,8 @@ async fn open_direct(
     ValidJson(body): ValidJson<OpenDirect>,
 ) -> AppResult<Json<DirectChannel>> {
     state.gateway.allow_messages(user.id).await?;
-    let opened = service::open_direct(&state.db, user.id, &body.username).await?;
+    let opened =
+        service::open_direct(&state.db, state.storage.as_deref(), user.id, &body.username).await?;
     if opened.created {
         state
             .gateway

@@ -10,7 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     state::AppState,
     users::{
-        User,
+        self, User,
         repo::{self, NewUser},
     },
 };
@@ -40,7 +40,7 @@ pub async fn register(
 
     // Транзакция: пользователь и его первая сессия создаются вместе или никак.
     let mut tx = state.db.begin().await?;
-    let user = repo::insert(
+    let row = repo::insert(
         &mut *tx,
         NewUser {
             username: &input.username,
@@ -50,6 +50,7 @@ pub async fn register(
     )
     .await
     .map_err(map_unique_violation)?;
+    let user = users::present(row, state.storage.as_deref());
     let tokens = issue_tokens(state, &mut tx, user.id, Uuid::now_v7(), user_agent).await?;
     tx.commit().await?;
 
@@ -74,9 +75,12 @@ pub async fn login(
         return Err(AppError::Unauthorized);
     }
     let user_id = user_id.ok_or(AppError::Unauthorized)?;
-    let user = repo::find_by_id(&state.db, user_id)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
+    let user = users::present(
+        repo::find_by_id(&state.db, user_id)
+            .await?
+            .ok_or(AppError::Unauthorized)?,
+        state.storage.as_deref(),
+    );
 
     // Каждый вход — новое «семейство» токенов (отдельное устройство).
     let mut conn = state.db.acquire().await?;
