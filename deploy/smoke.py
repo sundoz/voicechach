@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Проверяет локальный стенд: TLS, клиент, API, сокет, вложение, бэкап."""
+"""Проверяет локальный стенд; --fresh-restore запускает изолированную проверку восстановления."""
 
 import base64
 import json
@@ -9,6 +9,9 @@ import struct
 import subprocess
 import sys
 import time
+import tempfile
+import shutil
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -103,10 +106,7 @@ def copy_ca(env: Path) -> ssl.SSLContext:
     copied = compose(env, "exec", "-T", "edge", "cat", "/data/caddy/pki/authorities/local/root.crt", check=False)
     if copied.returncode != 0 or "BEGIN CERTIFICATE" not in copied.stdout:
         sys.exit(copied.stderr.strip() or "caddy CA was not read")
-    dest = Path("/tmp/voicechach-caddy-root.crt")
-    dest.write_text(copied.stdout)
-    dest.chmod(0o644)
-    return ssl.create_default_context(cafile=str(dest))
+    return ssl.create_default_context(cadata=copied.stdout)
 
 
 def websocket_ready(context: ssl.SSLContext, host: str, port: int, token: str) -> None:
@@ -222,8 +222,7 @@ def assert_private(env: Path, service: str, port: str) -> None:
         sys.exit(f"{service}:{port} is published on {published[0]}")
 
 
-def main() -> None:
-    path = env_file()
+def smoke(path: Path, *, fresh_restore: bool = False) -> None:
     values = load_env(path)
     base = values["PUBLIC_URL"].rstrip("/")
     if not base.startswith("https://"):
@@ -336,45 +335,99 @@ def main() -> None:
         sys.exit(f"download mismatch status={got_status} type={got_type} disposition={disposition}")
     print("upload ok")
 
-    backup = subprocess.run(["./backup.sh"], cwd=ROOT, text=True, capture_output=True, check=True)
-    dump = Path(backup.stdout.strip().splitlines()[-1])
-    if not dump.is_absolute():
-        dump = (ROOT / dump).resolve()
-    if dump.stat().st_size < 1000:
-        sys.exit(f"dump is too small: {dump}")
-    print("backup ok")
+    if not fresh_restore:
+        return
 
+    avatar_ticket = api(opener, base, "POST", "/users/@me/avatar", token,
+                        {"content_type": "image/png", "size_bytes": len(PNG)})
+    status, _, _ = request(opener, avatar_ticket["upload_url"], method="PUT",
+                           body=PNG, headers={"content-type": "image/png"})
+    if status >= 300:
+        sys.exit(f"avatar upload failed: {status}")
+    avatar = api(opener, base, "POST", "/users/@me/avatar/complete", token,
+                 {"id": avatar_ticket["id"], "content_type": "image/png", "size_bytes": len(PNG)})
+    status, _, payload = request(opener, avatar["avatar_url"])
+    if status != 200 or payload != PNG:
+        sys.exit("avatar did not load before backup")
+
+    env = {**os.environ, "ENV_FILE": str(path)}
+    backup = subprocess.run(["./backup.sh"], cwd=ROOT, text=True, capture_output=True, env=env, check=True)
+    bundle = Path(backup.stdout.strip().splitlines()[-1])
     try:
-        compose(path, "stop", "server")
-        wipe = "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
-        compose(path, "exec", "-T", "postgres", "psql", "--no-password", "-v", "ON_ERROR_STOP=1", "-U", values["POSTGRES_USER"], "-d", values["POSTGRES_DB"], "-c", wipe)
-        compose(path, "up", "-d", "server")
+        if not bundle.is_absolute() or (bundle / "db.sql").stat().st_size < 1000:
+            sys.exit("backup did not produce a bundle with a plausible SQL dump")
+        print("paired backup ok")
+
+        # Only disposable_restore() calls this; destroy both data stores to ensure
+        # that neither an old Garage volume nor a prior DB masks a bad backup.
+        compose(path, "down", "-v")
+        compose(path, "up", "-d", "--wait", "postgres")
+        subprocess.run(["./restore.sh", str(bundle)], cwd=ROOT, text=True, capture_output=True,
+                       env={**env, "RESTORE_CONFIRM": "yes"}, check=True)
+
+        # Fresh Caddy volume means a different local CA.
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=copy_ca(path)))
         wait_ready(opener, base)
-        status, _, _ = request(
-            opener,
-            base + "/auth/login",
-            method="POST",
-            body=json.dumps({"login": username, "password": password}).encode(),
-            headers={"content-type": "application/json"},
-        )
-        if status == 200:
-            sys.exit("login succeeded after the schema was dropped")
-        print("wipe ok")
+        login = api(opener, base, "POST", "/auth/login", payload={"login": username, "password": password})
+        if login["user"]["username"] != username:
+            sys.exit("restored user mismatch")
+        token = login["access_token"]
+        history = api(opener, base, "GET", f"/channels/{channel['id']}/messages", token)
+        restored = next((m for m in history["messages"] if m["id"] == posted["id"]), None)
+        if not restored or not restored["attachments"]:
+            sys.exit("restored message or attachment metadata missing")
+        status, headers, payload = request(opener, restored["attachments"][0]["url"])
+        if status != 200 or payload != PNG or "attachment" not in headers.get("content-disposition", ""):
+            sys.exit("restored attachment bytes or download headers mismatch")
+        profile = api(opener, base, "GET", "/users/@me", token)
+        if not profile.get("avatar_url"):
+            sys.exit("restored avatar metadata missing")
+        status, _, payload = request(opener, profile["avatar_url"])
+        if status != 200 or payload != PNG:
+            sys.exit("restored avatar bytes mismatch")
+        print("fresh-stack restore ok: login, attachment and avatar")
     finally:
-        restored = subprocess.run(
-            ["./restore.sh", str(dump)],
-            cwd=ROOT,
-            text=True,
-            capture_output=True,
-            env={**os.environ, "RESTORE_CONFIRM": "yes", "ENV_FILE": str(path)},
-        )
-        if restored.returncode != 0:
-            sys.exit(restored.stderr.strip() or "restore failed")
-    wait_ready(opener, base)
-    login = api(opener, base, "POST", "/auth/login", payload={"login": username, "password": password})
-    if login["user"]["username"] != username:
-        sys.exit("restored user mismatch")
-    print("restore ok")
+        if bundle.parent == ROOT / "backups" and bundle.is_dir():
+            shutil.rmtree(bundle)
+
+
+def disposable_restore() -> None:
+    # A new random project and env. Never load .env/local.env for this exercise.
+    with tempfile.TemporaryDirectory(prefix="voicechach-restore-") as tmp:
+        path = Path(tmp) / "smoke.env"
+        subprocess.run(["./init-env.sh", str(path), "local"], cwd=ROOT, check=True)
+        with socket.socket() as http, socket.socket() as https:
+            http.bind(("127.0.0.1", 0))
+            https.bind(("127.0.0.1", 0))
+            http_port, https_port = http.getsockname()[1], https.getsockname()[1]
+        project = "voicechach-restore-" + os.urandom(8).hex()
+        replacements = {"COMPOSE_PROJECT_NAME": project, "HTTP_PORT": str(http_port),
+                        "HTTPS_PORT": str(https_port), "PUBLIC_URL": f"https://localhost:{https_port}"}
+        lines = path.read_text().splitlines()
+        path.write_text("\n".join(
+            f"{key}={replacements[key]}" if (key := line.partition("=")[0]) in replacements else line
+            for line in lines
+        ) + "\n")
+        # Compose CLI env wins over --env-file, including production settings.
+        # Test exactly the generated values even if the caller exported overrides.
+        previous = {key: os.environ.pop(key) for key in load_env(path) if key in os.environ}
+        try:
+            compose(path, "up", "-d", "--build", "--wait")
+            smoke(path, fresh_restore=True)
+        finally:
+            try:
+                compose(path, "down", "-v")
+            finally:
+                os.environ.update(previous)
+
+
+def main() -> None:
+    if sys.argv[1:] == ["--fresh-restore"]:
+        disposable_restore()
+    elif not sys.argv[1:]:
+        smoke(env_file())
+    else:
+        sys.exit("usage: smoke.py [--fresh-restore]")
 
 
 if __name__ == "__main__":
