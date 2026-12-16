@@ -73,6 +73,8 @@ pub struct RateLimitSettings {
     pub auth_burst: u32,
     pub messages_per_minute: u32,
     pub messages_burst: u32,
+    pub search_per_minute: u32,
+    pub search_burst: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]

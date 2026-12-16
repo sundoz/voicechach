@@ -22,6 +22,10 @@ auth_per_minute = 30
 auth_burst = 30
 messages_per_minute = 60
 messages_burst = 60
+# Поиск не тратит бюджет отправки: иначе несколько запросов
+# блокируют сообщения, реакции и загрузку файлов.
+search_per_minute = 30
+search_burst = 30
 
 [log]
 level = "info,server=debug,tower_http=debug,sqlx=warn"

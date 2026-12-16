@@ -82,7 +82,12 @@ async fn metrics_track_http_and_sockets() {
         body.contains("# TYPE http_requests_total counter"),
         "{body}"
     );
-    assert_eq!(counter(&body, "GET", "/health/live", "200"), 1.0, "{body}");
+    // Проверки здоровья и сам скрейп в пользовательские метрики не входят.
+    assert_eq!(counter(&body, "GET", "/health/live", "200"), 0.0, "{body}");
+    assert!(
+        !body.contains("route=\"/health/") && !body.contains("route=\"/metrics\""),
+        "{body}"
+    );
     assert!(
         body.contains("http_request_duration_seconds_bucket"),
         "{body}"

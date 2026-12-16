@@ -11,12 +11,12 @@ groups:
       - alert: VoicechachHighErrorRate
         expr: |
           (
-            sum(rate(http_requests_total{job="voicechach",status=~"5.."}[5m]))
+            sum(rate(http_requests_total{job="voicechach",status=~"5..",route!~"/metrics|/health/.+"}[5m]))
             /
-            clamp_min(sum(rate(http_requests_total{job="voicechach"}[5m])), 0.001)
+            clamp_min(sum(rate(http_requests_total{job="voicechach",route!~"/metrics|/health/.+"}[5m])), 0.001)
           ) > 0.05
           and
-          sum(rate(http_requests_total{job="voicechach"}[5m])) > 0.1
+          sum(rate(http_requests_total{job="voicechach",route!~"/metrics|/health/.+"}[5m])) > 0.1
         for: 5m
         labels:
           severity: warning
@@ -26,10 +26,10 @@ groups:
         expr: |
           histogram_quantile(
             0.95,
-            sum by (le) (rate(http_request_duration_seconds_bucket{job="voicechach"}[5m]))
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="voicechach",route!~"/metrics|/health/.+"}[5m]))
           ) > 1
           and
-          sum(rate(http_requests_total{job="voicechach"}[5m])) > 0.1
+          sum(rate(http_requests_total{job="voicechach",route!~"/metrics|/health/.+"}[5m])) > 0.1
         for: 5m
         labels:
           severity: warning

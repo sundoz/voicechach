@@ -21,7 +21,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(http_requests_total[1m]))",
+          "expr": "sum by (status) (rate(http_requests_total{route!~\"/metrics|/health/.+\"}[1m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -59,7 +59,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(http_requests_total{status=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total[5m])), 0.001)"
+          "expr": "(sum(rate(http_requests_total{status=~\"5..\",route!~\"/metrics|/health/.+\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{route!~\"/metrics|/health/.+\"}[5m])), 0.001)"
         }
       ]
     },
@@ -98,12 +98,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{route!~\"/metrics|/health/.+\"}[1m])))",
           "legendFormat": "p50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route!~\"/metrics|/health/.+\"}[1m])))",
           "legendFormat": "p95"
         }
       ]
