@@ -439,3 +439,143 @@ select {
 .voice .speaking { color: var(--accent); font-weight: 650; }
 .voice-controls { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
 .voice-controls button { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: .7rem; padding: .6rem; }
+
+.thread-head {
+  display: flex;
+  gap: 0.8rem;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.thread-title {
+  min-width: 0;
+}
+
+.search {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.search input {
+  width: 12rem;
+}
+
+.unread {
+  min-width: 1.3rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.mention {
+  background: transparent;
+  color: var(--accent);
+}
+
+.reactions {
+  display: flex;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.reactions button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 0.1rem 0.45rem;
+}
+
+.reactions button.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.attach {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--accent);
+}
+
+.attach img {
+  display: block;
+  max-width: min(100%, 24rem);
+  max-height: 18rem;
+  border-radius: 0.6rem;
+}
+
+.file {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  padding: 0 0.7rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.file input {
+  display: none;
+}
+
+.pending {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0 0.8rem 0.7rem;
+  list-style: none;
+  color: var(--muted);
+}
+
+.pending li {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.pending button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 0;
+}
+
+.hits {
+  border-bottom: 1px solid var(--line);
+  padding: 0.4rem 0.8rem 0.6rem;
+}
+
+.hits-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+}
+
+.hits-head button,
+.hit {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+}
+
+.hit {
+  display: flex;
+  gap: 0.6rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.25rem 0;
+}
+
+.hit span {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

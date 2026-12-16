@@ -16,6 +16,9 @@ export default defineConfig({
       "/channels": "http://127.0.0.1:8080",
       "/openapi.json": "http://127.0.0.1:8080",
       "/ws": { target: "http://127.0.0.1:8080", ws: true },
+      // Подписанная ссылка указывает на этот origin, чтобы PUT не упирался в CORS.
+      // Host остаётся адресом страницы: он входит в подпись.
+      "/voicechach": { target: "http://127.0.0.1:9000", changeOrigin: false },
     },
   },
 });

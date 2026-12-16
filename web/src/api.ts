@@ -235,6 +235,24 @@ export type Channel = {
   position: number;
 };
 
+export type Attachment = {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  url: string;
+};
+
+export type Reaction = {
+  emoji: string;
+  users: string[];
+};
+
+export type Mention = {
+  user_id: string;
+  username: string;
+};
+
 export type ChatMessage = {
   id: string;
   channel_id: string;
@@ -244,6 +262,14 @@ export type ChatMessage = {
   reply_to: string | null;
   created_at: string;
   edited_at: string | null;
+  attachments?: Attachment[];
+  reactions?: Reaction[];
+  mentions?: Mention[];
+};
+
+export type Unread = {
+  channel_id: string;
+  count: number;
 };
 
 export type MessagePage = {
@@ -277,8 +303,80 @@ export function listMessages(channelId: string, before?: string): Promise<Messag
   return request<MessagePage>(`/channels/${channelId}/messages?${query}`);
 }
 
-export function sendMessage(channelId: string, content: string): Promise<ChatMessage> {
-  return request<ChatMessage>(`/channels/${channelId}/messages`, { body: { content } });
+export function sendMessage(
+  channelId: string,
+  content: string,
+  attachmentIds: string[] = [],
+): Promise<ChatMessage> {
+  return request<ChatMessage>(`/channels/${channelId}/messages`, {
+    body: { content, attachment_ids: attachmentIds },
+  });
+}
+
+export async function uploadAttachment(
+  channelId: string,
+  file: File,
+): Promise<{ id: string; name: string }> {
+  const ticket = await request<{ id: string; upload_url: string }>(
+    `/channels/${channelId}/attachments`,
+    {
+      body: {
+        filename: file.name,
+        content_type: contentTypeOf(file),
+        size_bytes: file.size,
+      },
+    },
+  );
+  // Без типа у Blob браузер не подставит Content-Type, которого нет в подписи.
+  const put = await fetch(ticket.upload_url, { method: "PUT", body: new Blob([await file.arrayBuffer()]) });
+  if (!put.ok) throw new ApiError(put.status, "upload", "не удалось загрузить файл");
+  return { id: ticket.id, name: file.name };
+}
+
+function contentTypeOf(file: File): string {
+  if (file.type) return file.type;
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".png")) return "image/png";
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".gif")) return "image/gif";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".pdf")) return "application/pdf";
+  if (name.endsWith(".txt")) return "text/plain";
+  return "application/octet-stream";
+}
+
+export function addReaction(
+  channelId: string,
+  messageId: string,
+  emoji: string,
+): Promise<ChatMessage> {
+  return request<ChatMessage>(`/channels/${channelId}/messages/${messageId}/reactions`, {
+    body: { emoji },
+  });
+}
+
+export function removeReaction(
+  channelId: string,
+  messageId: string,
+  emoji: string,
+): Promise<ChatMessage> {
+  return request<ChatMessage>(
+    `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listUnreads(guildId: string): Promise<Unread[]> {
+  return request<Unread[]>(`/guilds/${guildId}/unreads`);
+}
+
+export function ackRead(channelId: string, messageId: string): Promise<void> {
+  return request<void>(`/channels/${channelId}/read`, { body: { message_id: messageId } });
+}
+
+export function searchMessages(guildId: string, query: string): Promise<ChatMessage[]> {
+  const params = new URLSearchParams({ q: query });
+  return request<ChatMessage[]>(`/guilds/${guildId}/search?${params}`);
 }
 
 export function editMessage(
@@ -325,6 +423,18 @@ export function explain(error: unknown): string {
     "not found": "не найдено",
     "validation failed": "проверьте поля формы",
     "content must be 1..=2000 characters": "сообщение: от 1 до 2000 символов",
+    "service unavailable: file storage is disabled": "хранилище файлов не настроено",
+    "attachment was not uploaded": "файл не загрузился",
+    "unknown attachment": "файл не найден в этом канале",
+    "attachment is already used": "файл уже прикреплён",
+    "duplicate attachment": "файл указан дважды",
+    "too many attachments": "не больше четырёх файлов",
+    "unsupported content type": "такой тип файла не принимается",
+    "file is too large": "файл больше 8 МБ",
+    "filename is invalid": "имя файла не подходит",
+    "emoji is invalid": "такая реакция не подходит",
+    "query must be 2..=80 characters": "запрос: от 2 до 80 символов",
+    "не удалось загрузить файл": "не удалось загрузить файл",
     "name must be 1..=80 characters": "название: от 1 до 80 символов",
     "kind must be text or voice": "тип канала: текст или голос",
     "this channel does not accept messages": "в этот канал пока нельзя писать",

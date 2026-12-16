@@ -24,6 +24,7 @@ type VoiceHandler = (reply: VoiceReply | null) => void;
 export type Gateway = {
   offer: (channelId: string, sdp: string, handler: VoiceHandler) => () => void;
   subscribe: (channelId: string | null) => void;
+  watch: (channelIds: string[]) => void;
   typing: () => void;
   close: () => void;
 };
@@ -36,8 +37,8 @@ export function connectGateway(handlers: Handlers): Gateway {
   let closed = false;
   let ready = false;
   let forceRefresh = false;
-  let desired: string | null = null;
-  let subscribed: string | null = null;
+  let focus: string | null = null;
+  let watched: string[] = [];
   let typingAt = 0;
   let attempt = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -46,11 +47,12 @@ export function connectGateway(handlers: Handlers): Gateway {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
   };
 
-  const subscribeNow = (): void => {
+  const sync = (): void => {
     if (!ready) return;
-    if (desired === subscribed) return;
-    if (desired) send({ op: "subscribe", channel_id: desired });
-    else if (subscribed) send({ op: "unsubscribe" });
+    send({ op: "unsubscribe" });
+    const ids = new Set(watched);
+    if (focus) ids.add(focus);
+    for (const id of ids) send({ op: "subscribe", channel_id: id });
   };
 
   const identify = (): void => {
@@ -68,7 +70,6 @@ export function connectGateway(handlers: Handlers): Gateway {
     if (closed) return;
     handlers.onStatus("connecting");
     ready = false;
-    subscribed = null;
     const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
     const ws = new WebSocket(url);
     socket = ws;
@@ -107,23 +108,18 @@ export function connectGateway(handlers: Handlers): Gateway {
         attempt = 0;
         handlers.onStatus("live");
         handlers.onReady(frame.presences ?? []);
-        subscribeNow();
+        sync();
         return;
       }
-      if (frame.op === "subscribed") {
-        subscribed = frame.channel_id ?? desired;
-        return;
-      }
-      if (frame.op === "unsubscribed") {
-        subscribed = null;
+      if (frame.op === "subscribed" || frame.op === "unsubscribed") {
         return;
       }
       if (frame.op === "error" && frame.code === "unauthorized") {
         forceRefresh = true;
         return;
       }
-      if (frame.op === "error" && frame.code === "lagged" && desired) {
-        handlers.onLagged(desired);
+      if (frame.op === "error" && frame.code === "lagged" && focus) {
+        handlers.onLagged(focus);
         return;
       }
       if (frame.op !== "dispatch" || !frame.event) return;
@@ -141,7 +137,6 @@ export function connectGateway(handlers: Handlers): Gateway {
     ws.onclose = () => {
       if (socket === ws) socket = null;
       ready = false;
-      subscribed = null;
       call?.handler(null);
       call = null;
       if (closed) return;
@@ -168,15 +163,19 @@ export function connectGateway(handlers: Handlers): Gateway {
       };
     },
     subscribe(channelId) {
-      desired = channelId;
-      subscribeNow();
+      focus = channelId;
+      sync();
+    },
+    watch(channelIds) {
+      watched = channelIds;
+      sync();
     },
     typing() {
-      if (!desired) return;
+      if (!focus) return;
       const now = Date.now();
       if (now - typingAt < TYPING_GAP_MS) return;
       typingAt = now;
-      send({ op: "typing", channel_id: desired });
+      send({ op: "typing", channel_id: focus });
     },
     close() {
       closed = true;
