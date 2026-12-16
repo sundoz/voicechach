@@ -63,8 +63,8 @@ services:
       context: ..
       dockerfile: Dockerfile
     environment:
-      APP__DATABASE__URL: postgres://${POSTGRES_USER:-voicechach}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-voicechach}
-      APP__REDIS__URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+      APP__DATABASE__URL: ${DATABASE_URL:?}
+      APP__REDIS__URL: ${REDIS_URL:?}
       APP__AUTH__JWT_SECRET: ${JWT_SECRET:?}
       APP__SERVER__CORS_ORIGINS: ${PUBLIC_URL:?}
       APP__STORAGE__ENDPOINT: ${PUBLIC_URL:?}
