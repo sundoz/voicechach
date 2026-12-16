@@ -1,0 +1,42 @@
+{$SITE_ADDRESS:localhost} {
+	import /etc/caddy/tls.caddy
+	encode gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Прометей ходит в API по внутренней сети. Наружу ряд не отдаём.
+	handle /metrics {
+		respond "not found" 404
+	}
+
+	@api path /auth /auth/* /users /users/* /guilds /guilds/* /channels /channels/* /health /health/* /openapi.json
+	handle @api {
+		reverse_proxy server:8080
+	}
+
+	handle /ws {
+		reverse_proxy server:8080 {
+			flush_interval -1
+		}
+	}
+
+	# Подпись S3 включает Host так, как его прислал клиент, вместе с портом.
+	# http.request.hostport — это значение и для HTTP/1, и для :authority в HTTP/2.
+	handle /{$GARAGE_BUCKET:voicechach}/* {
+		reverse_proxy garage:9000 {
+			header_up Host {http.request.hostport}
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Proto
+			header_up -X-Forwarded-Host
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

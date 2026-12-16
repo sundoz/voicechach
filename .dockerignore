@@ -3,3 +3,7 @@ target
 .github
 .env
 docs
+web/node_modules
+web/dist
+deploy/*.env
+deploy/backups

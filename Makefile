@@ -1,4 +1,4 @@
-.PHONY: deps down run web test lint fmt check docker migrate migration prepare observe
+.PHONY: deps down run web test lint fmt check docker migrate migration prepare observe deploy-env deploy deploy-down smoke
 
 deps:            ## Поднять Postgres, Redis и Garage
 	docker compose up -d postgres redis garage
@@ -38,3 +38,16 @@ migration:       ## Новая миграция: make migration name=add_guilds
 
 prepare:         ## Обновить .sqlx/ после изменения SQL-запросов
 	cargo sqlx prepare --workspace -- --all-targets
+
+deploy-env:      ## Секреты локального стенда: deploy/local.env
+	./deploy/init-env.sh deploy/local.env local
+
+deploy:          ## Стенд с Caddy на https://localhost:8443
+	test -f deploy/local.env || $(MAKE) deploy-env
+	docker compose --env-file deploy/local.env -f deploy/compose.yml up -d --build
+
+deploy-down:     ## Остановить стенд, тома оставить
+	docker compose --env-file deploy/local.env -f deploy/compose.yml down
+
+smoke:           ## Проверить поднятый стенд
+	python3 deploy/smoke.py

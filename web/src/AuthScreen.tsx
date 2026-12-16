@@ -60,7 +60,7 @@ export function AuthScreen({
       <section className="stage">
         <h1>{mode === "login" ? "Вход" : "Регистрация"}</h1>
         <p className="lede">
-          После входа откроются серверы, каналы и сообщения. Страница на порту 5173, API — на 8080.
+          После входа откроются серверы, каналы и сообщения.
         </p>
         <div className="tabs">
           <button type="button" aria-selected={mode === "login"} onClick={() => switchMode("login")}>
