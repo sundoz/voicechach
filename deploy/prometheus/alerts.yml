@@ -1,0 +1,37 @@
+groups:
+  - name: voicechach
+    rules:
+      - alert: VoicechachDown
+        expr: up{job="voicechach"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus не может забрать /metrics
+      - alert: VoicechachHighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{job="voicechach",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_requests_total{job="voicechach"}[5m])), 0.001)
+          ) > 0.05
+          and
+          sum(rate(http_requests_total{job="voicechach"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Доля ответов 5xx выше 5%
+      - alert: VoicechachHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="voicechach"}[5m]))
+          ) > 1
+          and
+          sum(rate(http_requests_total{job="voicechach"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 HTTP-запросов выше 1 с

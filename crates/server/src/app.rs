@@ -1,8 +1,11 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     Router,
+    extract::{MatchedPath, Request},
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::Response,
     routing::get,
 };
 use tower_http::{
@@ -11,8 +14,9 @@ use tower_http::{
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::{config::ServerSettings, gateway, routes, state::AppState};
+use crate::{config::ServerSettings, gateway, routes, state::AppState, telemetry};
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
@@ -36,29 +40,85 @@ pub fn router(state: AppState, settings: &ServerSettings) -> Router {
         Duration::from_secs(settings.request_timeout_secs),
     ));
 
-    // Порядок: запрос проходит слои сверху вниз, ответ — снизу вверх.
+    // Последний слой — внешний: запрос идёт снизу вверх по этому списку.
+    // Id ставится до спана, иначе в трейсе его ещё нет.
+    telemetry::metrics_handle();
     Router::new()
         .merge(api)
         .route("/ws", get(gateway::connect))
-        .layer(SetRequestIdLayer::new(REQUEST_ID, MakeRequestUuid))
+        .route("/metrics", get(routes::scrape))
+        .layer(middleware::from_fn(record_http))
         .layer(
-            TraceLayer::new_for_http().make_span_with(|req: &axum::extract::Request| {
-                let request_id = req
-                    .headers()
-                    .get(&REQUEST_ID)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("-");
-                tracing::info_span!(
-                    "http",
-                    method = %req.method(),
-                    uri = %req.uri(),
-                    request_id,
-                )
-            }),
+            TraceLayer::new_for_http()
+                .make_span_with(|req: &Request| {
+                    let request_id = req
+                        .headers()
+                        .get(&REQUEST_ID)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-");
+                    let route = http_route(req);
+                    let span = tracing::info_span!(
+                        "http",
+                        method = %req.method(),
+                        route = %route,
+                        http.status_code = tracing::field::Empty,
+                        request_id,
+                    );
+                    if let Some(parent) = telemetry::remote_parent(req.headers()) {
+                        let _ = span.set_parent(parent);
+                    }
+                    span
+                })
+                .on_response(
+                    |response: &Response, latency: Duration, span: &tracing::Span| {
+                        span.record("http.status_code", response.status().as_u16() as i64);
+                        tracing::debug!(
+                            parent: span,
+                            status = response.status().as_u16(),
+                            latency_ms = latency.as_millis() as u64,
+                            "response"
+                        );
+                    },
+                ),
         )
         .layer(PropagateRequestIdLayer::new(REQUEST_ID))
+        .layer(SetRequestIdLayer::new(REQUEST_ID, MakeRequestUuid))
         .layer(cors)
         .with_state(state)
+}
+
+fn http_route(req: &Request) -> String {
+    match req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str())
+    {
+        Some(path) if !path.contains('*') => path.to_owned(),
+        _ => telemetry::UNMATCHED_ROUTE.to_owned(),
+    }
+}
+
+async fn record_http(req: Request, next: Next) -> Response {
+    let method = req.method().as_str().to_owned();
+    let route = http_route(&req);
+    let started = Instant::now();
+    let response = next.run(req).await;
+    let status = response.status().as_u16().to_string();
+    metrics::counter!(
+        telemetry::HTTP_REQUESTS,
+        "method" => method.clone(),
+        "route" => route.clone(),
+        "status" => status.clone(),
+    )
+    .increment(1);
+    metrics::histogram!(
+        telemetry::HTTP_DURATION,
+        "method" => method,
+        "route" => route,
+        "status" => status,
+    )
+    .record(started.elapsed().as_secs_f64());
+    response
 }
 
 /// Ждёт Ctrl+C или SIGTERM (его шлют Docker/Kubernetes при остановке).

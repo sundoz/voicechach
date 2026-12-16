@@ -11,6 +11,8 @@ pub struct Settings {
     pub redis: RedisSettings,
     pub rate_limit: RateLimitSettings,
     pub log: LogSettings,
+    #[serde(default)]
+    pub telemetry: TelemetrySettings,
     pub auth: AuthSettings,
     #[serde(default)]
     pub voice: Option<VoiceSettings>,
@@ -109,6 +111,28 @@ pub struct LogSettings {
 pub enum LogFormat {
     Pretty,
     Json,
+}
+
+/// Метрики включены всегда. `otlp_endpoint` пустой — трейсы никуда не шлём.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelemetrySettings {
+    #[serde(default = "default_service_name")]
+    pub service_name: String,
+    #[serde(default)]
+    pub otlp_endpoint: Option<String>,
+}
+
+fn default_service_name() -> String {
+    "voicechach".to_owned()
+}
+
+impl Default for TelemetrySettings {
+    fn default() -> Self {
+        Self {
+            service_name: default_service_name(),
+            otlp_endpoint: None,
+        }
+    }
 }
 
 impl Settings {

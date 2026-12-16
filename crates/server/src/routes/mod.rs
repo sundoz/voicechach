@@ -1,4 +1,7 @@
 mod health;
+mod metrics;
+
+pub(crate) use metrics::scrape;
 
 use axum::{Router, routing::get};
 

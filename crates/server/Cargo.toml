@@ -33,6 +33,15 @@ utoipa = { version = "6.0.0", features = ["chrono", "uuid"] }
 redis = { version = "1.8.5", features = ["tokio-comp", "connection-manager"] }
 rusty-s3 = { version = "=0.10.2", default-features = false, features = ["rustcrypto"] }
 reqwest = { version = "=0.12.22", default-features = false, features = ["rustls-tls", "http2"] }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "trace", "reqwest-blocking-client", "internal-logs"] }
+tracing-opentelemetry = "=0.34.0"
+metrics = "=0.25.1"
+metrics-exporter-prometheus = "=0.19.0"
+# rustls для reqwest 0.13 внутри экспортёра OTLP. Прямых вызовов нет:
+# Cargo объединяет фичи одной версии крейта.
+reqwest-otel = { package = "reqwest", version = "=0.13.1", default-features = false, features = ["blocking", "rustls", "http2"] }
 
 [dev-dependencies]
 futures-util = "0.3"

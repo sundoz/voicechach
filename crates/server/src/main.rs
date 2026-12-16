@@ -5,7 +5,7 @@ use tokio::net::TcpListener;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let settings = Settings::load().context("failed to load configuration")?;
-    telemetry::init(&settings.log);
+    let telemetry = telemetry::init(&settings).context("failed to init telemetry")?;
 
     let state = AppState::new(&settings).await?;
     if settings.database.run_migrations {
@@ -18,10 +18,11 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("failed to bind {addr}"))?;
     tracing::info!(%addr, "server started");
 
-    axum::serve(listener, app::router(state, &settings.server))
+    let server = axum::serve(listener, app::router(state, &settings.server))
         .with_graceful_shutdown(app::shutdown_signal())
-        .await
-        .context("server error")?;
+        .await;
+    telemetry.shutdown();
+    server.context("server error")?;
 
     tracing::info!("server stopped");
     Ok(())

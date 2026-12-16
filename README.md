@@ -37,6 +37,25 @@ export APP__STORAGE__SECRET_KEY=voicechachexample-secret-key-0123456789 # exampl
 проверка объекта идёт на `http://garage:9000`. Принимаются png, jpeg, gif, webp,
 txt и pdf до 8 МБ, не больше четырёх на сообщение.
 
+## Наблюдаемость
+
+`GET /metrics` отдаёт Prometheus без авторизации. Трейсы выключены, пока не задан
+адрес коллектора. Локально это Tempo из `make observe`: Grafana на
+http://localhost:3000 (дашборд voicechach, анонимный просмотр), Prometheus на
+http://localhost:9090, Alertmanager на http://localhost:9093. Правила: процесс
+недоступен, доля 5xx выше 5%, p95 выше 1 с. Alertmanager их принимает и никуда
+не отправляет. Пароль администратора Grafana в стенде — `voicechach`.
+
+```bash
+make observe
+export APP__TELEMETRY__OTLP_ENDPOINT=http://127.0.0.1:4318
+make run
+```
+
+В полном Compose тот же адрес уже указывает на `http://tempo:4318`. Prometheus
+забирает метрики с порта 8080 на хосте, поэтому одновременно нужен один сервер:
+либо `make run`, либо контейнер.
+
 ## Голосовые каналы на локальном компьютере
 
 Для звонков запустите API с дополнительным файлом Compose и отдельно веб-клиент.
@@ -224,6 +243,7 @@ SQL в `query!`/`query_as!` проверяется при компиляции. 
 | GET | `/openapi.json` | OpenAPI этой части API |
 | GET | `/ws` | WebSocket: первым кадром `identify`, дальше подписка на канал |
 | GET | `/health/live`, `/health/ready` | проверки для оркестратора: live — процесс, ready — Postgres и Redis |
+| GET | `/metrics` | Prometheus: запросы, задержка, сокеты, пул Postgres |
 
 События и presence идут через Redis (`APP__REDIS__URL`, префикс ключей `APP__REDIS__KEY_PREFIX`). Регистрация, вход и новые сообщения ограничены token bucket: ответ `429` с кодом `rate_limited`. Короткий прогон: `k6 run load/messages.js`.
 
@@ -239,16 +259,18 @@ crates/server/        HTTP API
     config.rs         загрузка настроек
     error.rs          AppError → JSON-ответ
     state.rs          AppState (пул БД)
-    telemetry.rs      логирование
+    telemetry.rs      логи, /metrics, трейсы OTLP
     extract.rs        ValidJson: JSON + валидация
     auth/             пароли, JWT, refresh-сессии, экстрактор AuthUser
     users/            модель пользователя, репозиторий, /users/@me
     chat/             гильдии, роли, каналы, сообщения
     gateway/          WebSocket и Redis: события, «печатает…», presence, лимиты
-load/                 k6: отправка сообщений
     openapi.rs        GET /openapi.json
     routes/           сборка роутера, health
   tests/              интеграционные тесты
+load/                 k6: отправка сообщений
+deploy/               Garage, Prometheus, Tempo, Grafana, алерты
+compose.observe.yml   локальный стек наблюдаемости
 migrations/           SQL-миграции sqlx
 .sqlx/                офлайн-схема для проверки запросов без БД
 ```
