@@ -37,3 +37,4 @@ kill -0 "$api_pid" "$web_pid"
 python load/voice_sfu.py --turn udp --check-nat
 python load/voice_sfu.py --turn tcp
 python load/voice_browser.py
+python load/chat_browser.py

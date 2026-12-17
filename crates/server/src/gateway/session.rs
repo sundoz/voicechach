@@ -372,9 +372,12 @@ where
     let Ok(text) = serde_json::to_string(value) else {
         return false;
     };
-    sink.send(Message::Text(Utf8Bytes::from(text)))
-        .await
-        .is_ok()
+    // A stalled writer must not hold the presence lease and SFU peer forever.
+    let write = sink.send(Message::Text(Utf8Bytes::from(text)));
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), write).await,
+        Ok(Ok(()))
+    )
 }
 
 struct SocketCount;

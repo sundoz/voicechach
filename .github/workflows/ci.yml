@@ -87,6 +87,9 @@ jobs:
           python -m pip install livekit==1.3.0
           bash load/test_livekit.sh
         timeout-minutes: 4
+      - name: Check concurrent calls and SFU shutdown
+        run: python load/voice_restart.py
+        timeout-minutes: 2
       - name: Check WebRTC audio, TURN, NAT and Chromium
         run: bash load/test_sfu.sh
         timeout-minutes: 4

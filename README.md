@@ -2,6 +2,7 @@
 
 Голосовой и текстовый чат: сервер на Rust (axum, tokio, sqlx, Postgres, Redis) и веб-клиент.
 
+- [Тестирование кандидата v0.1.0](docs/RELEASE-0.1.0.md)
 - План по этапам: [docs/ROADMAP.md](docs/ROADMAP.md)
 
 ## Быстрый старт
