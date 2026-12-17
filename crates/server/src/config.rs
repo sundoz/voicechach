@@ -163,6 +163,7 @@ impl Settings {
 
 #[derive(Clone, Deserialize)]
 pub struct VoiceSettings {
+    pub control_url: Option<String>,
     pub url: String,
     pub api_key: String,
     pub api_secret: String,

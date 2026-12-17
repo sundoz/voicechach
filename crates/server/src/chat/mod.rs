@@ -4,6 +4,7 @@
 //! забрать право может только правка роли, у которой оно уже есть.
 //! Владелец гильдии проходит любую проверку, отдельного бита у него нет.
 
+mod livekit;
 mod repo;
 mod routes;
 mod service;
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub(crate) use repo::can_receive;
 pub(crate) use routes::{ApiDoc, channel_router, direct_router, guild_router};
 pub(crate) use service::{may_type, readable_channel, watch_channel};
 

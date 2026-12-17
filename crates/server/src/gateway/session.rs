@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{Dispatch, Hub, Typing};
 use crate::{
-    chat::{may_type, watch_channel},
+    chat::{can_receive, may_type, watch_channel},
     error::AppError,
     state::AppState,
     users::{self, User},
@@ -307,9 +307,9 @@ where
         if !channels.contains(&id) {
             return true;
         }
-        match watch_channel(&state.db, user.id, id).await {
-            Ok(_) => {}
-            Err(AppError::Forbidden | AppError::NotFound) => return true,
+        match can_receive(&state.db, user.id, id).await {
+            Ok(true) => {}
+            Ok(false) => return true,
             Err(error) => {
                 tracing::warn!(%error, "websocket access check failed");
                 return false;

@@ -540,7 +540,26 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
     settings.voice = None;
     let disabled = common::app_with(pool.clone(), settings.clone()).await;
     let secret = "test-only-livekit-secret-0123456789";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control_url = format!("http://{}", listener.local_addr().unwrap());
+    let (deleted, mut deletions) = tokio::sync::mpsc::unbounded_channel();
+    let routes = axum::Router::new()
+        .route(
+            "/twirp/livekit.RoomService/CreateRoom",
+            axum::routing::post(
+                |axum::Json(body): axum::Json<Value>| async move { axum::Json(body) },
+            ),
+        )
+        .route(
+            "/twirp/livekit.RoomService/DeleteRoom",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                deleted.send(body["room"].clone()).unwrap();
+                axum::Json(json!({}))
+            }),
+        );
+    let control = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     settings.voice = Some(server::config::VoiceSettings {
+        control_url: Some(control_url),
         url: "ws://localhost:7880".into(),
         turn: None,
         api_key: "testkey".into(),
@@ -618,7 +637,8 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
         ticket["exp"].as_i64().unwrap() - ticket["iat"].as_i64().unwrap(),
         120
     );
-    assert_eq!(ticket["video"]["room"], room);
+    assert_ne!(ticket["video"]["room"], room);
+    assert!(uuid::Uuid::parse_str(ticket["video"]["room"].as_str().unwrap()).is_ok());
     assert_eq!(ticket["video"]["canPublishSources"], json!(["microphone"]));
     let join = authed(
         &app,
@@ -629,12 +649,19 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
     )
     .await;
     assert!(join.status.is_success());
-    sqlx::query("UPDATE roles SET permissions = $1 WHERE guild_id = $2")
-        .bind(VIEW_CHANNEL)
-        .bind(id.parse::<uuid::Uuid>().unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
+    let roles = authed(&app, "GET", &format!("/guilds/{id}/roles"), None, &owner).await;
+    let role = roles.body[0]["id"].as_str().unwrap();
+    let path = format!("/guilds/{id}/roles/{role}");
+    let downgrade = authed(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"permissions":VIEW_CHANNEL})),
+        &owner,
+    )
+    .await;
+    assert_eq!(downgrade.status, StatusCode::OK);
+    assert_eq!(deletions.try_recv().unwrap(), ticket["video"]["room"]);
     let response = authed(&relay, "POST", &endpoint, None, &bob).await;
     assert_no_store(&response);
     let turn = &response.body["turn"];
@@ -649,6 +676,19 @@ async fn voice_ticket_is_scoped_to_channel_and_member(pool: PgPool) {
     assert_ne!(listener["sub"], ticket["sub"]);
     assert_eq!(listener["video"]["canPublish"], false);
     assert_eq!(listener["video"]["canPublishSources"], json!([]));
+    assert_ne!(listener["video"]["room"], ticket["video"]["room"]);
+    let same = claims(authed(&app, "POST", &endpoint, None, &owner).await);
+    assert_eq!(same["video"]["room"], listener["video"]["room"]);
+    control.abort();
+    let _ = control.await;
+    let failed = authed(&app, "PATCH", &path, Some(json!({"permissions":0})), &owner).await;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    let roles = authed(&app, "GET", &format!("/guilds/{id}/roles"), None, &owner).await;
+    assert_eq!(roles.body[0]["permissions"], VIEW_CHANNEL);
+    assert_eq!(
+        authed(&app, "POST", &endpoint, None, &bob).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_eq!(listener["video"]["canSubscribe"], true);
 }
 

@@ -161,6 +161,7 @@ pub async fn create_role(
 
 pub async fn update_role(
     db: &PgPool,
+    voice: Option<&crate::config::VoiceSettings>,
     user_id: Uuid,
     guild_id: Uuid,
     role_id: Uuid,
@@ -182,6 +183,10 @@ pub async fn update_role(
     let updated = repo::update_role_permissions(&mut *tx, guild_id, role_id, permissions)
         .await?
         .ok_or(AppError::NotFound)?;
+    let removed = role.permissions & !permissions & (VIEW_CHANNEL | SEND_MESSAGES);
+    if removed != 0 {
+        super::livekit::revoke(&mut tx, voice, guild_id, role_id, removed).await?;
+    }
     tx.commit().await?;
     Ok(updated)
 }
@@ -860,6 +865,24 @@ fn map_role_name(err: sqlx::Error) -> AppError {
         return AppError::Conflict("role name is already taken".into());
     }
     AppError::Database(err)
+}
+
+pub(super) async fn voice_room(
+    db: &PgPool,
+    voice: &crate::config::VoiceSettings,
+    user: Uuid,
+    channel: &Channel,
+) -> AppResult<(Uuid, bool)> {
+    let guild = channel.guild_id.ok_or(AppError::NotFound)?;
+    let mut tx = db.begin().await?;
+    repo::lock_roles(&mut tx, guild).await?;
+    // Re-read after acquiring the lock so a waiting request cannot carry
+    // pre-revocation permissions into the next room.
+    let access = require_member_on(&mut tx, guild, user).await?;
+    require(&access, VIEW_CHANNEL)?;
+    let room = super::livekit::provision(&mut tx, voice, channel.id).await?;
+    tx.commit().await?;
+    Ok((room, access.allows(SEND_MESSAGES)))
 }
 
 #[cfg(test)]

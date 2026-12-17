@@ -282,6 +282,37 @@ pub async fn list_channels(db: impl PgExecutor<'_>, guild_id: Uuid) -> sqlx::Res
     .await
 }
 
+/// One snapshot per delivery. A subscriber may have lost access since
+/// subscribing. Do not cache this decision across messages.
+pub(crate) async fn can_receive(db: &PgPool, user: Uuid, channel: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM channels c
+            JOIN channel_recipients cr ON cr.channel_id = c.id
+            WHERE c.id = $1 AND c.kind = 'dm' AND cr.user_id = $2
+            UNION ALL
+            SELECT 1 FROM channels c
+            JOIN guilds g ON g.id = c.guild_id
+            JOIN guild_members m ON m.guild_id = g.id AND m.user_id = $2
+            WHERE c.id = $1 AND c.kind = 'text' AND (
+                g.owner_id = $2 OR EXISTS (
+                    SELECT 1 FROM member_roles mr
+                    JOIN roles r ON r.id = mr.role_id
+                    WHERE mr.guild_id = g.id AND mr.user_id = $2
+                      AND (r.permissions & $3) <> 0
+                )
+            )
+        )
+        "#,
+    )
+    .bind(channel)
+    .bind(user)
+    .bind(super::VIEW_CHANNEL)
+    .fetch_one(db)
+    .await
+}
+
 pub async fn find_channel(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Channel>> {
     sqlx::query_as!(
         Channel,
