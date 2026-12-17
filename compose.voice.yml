@@ -4,6 +4,9 @@ services:
     image: livekit/livekit-server:v1.14.0
     command: ["--node-ip", "127.0.0.1", "--udp-port", "7882", "--bind", "0.0.0.0"]
     environment:
+      LIVEKIT_CONFIG: |
+        room:
+          auto_create: false
       LIVEKIT_KEYS: "localkey: local-voice-only-change-me-0123456789abcdef"
     ports:
       - "127.0.0.1:7880:7880"
@@ -12,5 +15,6 @@ services:
   server:
     environment:
       APP__VOICE__URL: ws://127.0.0.1:7880
+      APP__VOICE__CONTROL_URL: http://livekit:7880
       APP__VOICE__API_KEY: localkey
       APP__VOICE__API_SECRET: local-voice-only-change-me-0123456789abcdef

@@ -216,9 +216,19 @@ pub async fn find_by_invite(
     .await
 }
 
+/// Все изменения ролей гильдии берут одну блокировку до чтения прав.
+/// NO KEY UPDATE совместима с проверками внешних ключей при входе в гильдию.
+pub async fn lock_roles(db: &mut sqlx::PgConnection, guild_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT id FROM guilds WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(guild_id)
+        .fetch_optional(db)
+        .await?;
+    Ok(())
+}
+
 /// `None`, если пользователь не участник. Иначе владелец он или нет и сумма прав ролей.
 pub async fn member_access(
-    db: &PgPool,
+    db: &mut sqlx::PgConnection,
     guild_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<Access>> {
@@ -232,7 +242,7 @@ pub async fn member_access(
         guild_id,
         user_id,
     )
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
     let Some(member) = member else {
         return Ok(None);
@@ -269,6 +279,37 @@ pub async fn list_channels(db: impl PgExecutor<'_>, guild_id: Uuid) -> sqlx::Res
         guild_id,
     )
     .fetch_all(db)
+    .await
+}
+
+/// One snapshot per delivery. A subscriber may have lost access since
+/// subscribing. Do not cache this decision across messages.
+pub(crate) async fn can_receive(db: &PgPool, user: Uuid, channel: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM channels c
+            JOIN channel_recipients cr ON cr.channel_id = c.id
+            WHERE c.id = $1 AND c.kind = 'dm' AND cr.user_id = $2
+            UNION ALL
+            SELECT 1 FROM channels c
+            JOIN guilds g ON g.id = c.guild_id
+            JOIN guild_members m ON m.guild_id = g.id AND m.user_id = $2
+            WHERE c.id = $1 AND c.kind = 'text' AND (
+                g.owner_id = $2 OR EXISTS (
+                    SELECT 1 FROM member_roles mr
+                    JOIN roles r ON r.id = mr.role_id
+                    WHERE mr.guild_id = g.id AND mr.user_id = $2
+                      AND (r.permissions & $3) <> 0
+                )
+            )
+        )
+        "#,
+    )
+    .bind(channel)
+    .bind(user)
+    .bind(super::VIEW_CHANNEL)
+    .fetch_one(db)
     .await
 }
 

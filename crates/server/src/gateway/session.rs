@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use super::{Dispatch, Hub, Presence, PresenceStatus, Typing};
+use super::{Dispatch, Hub, Typing};
 use crate::{
-    chat::{may_type, watch_channel},
+    chat::{can_receive, may_type, watch_channel},
     error::AppError,
     state::AppState,
     users::{self, User},
@@ -57,28 +57,21 @@ pub async fn run(socket: WebSocket, state: AppState) {
 
     // Локальная подписка раньше publish: кадр вернётся из Redis и не должен
     // обогнать получателя. Своё «онлайн» это соединение отфильтрует.
+    let mut status = state.gateway.subscription_status();
     let mut events = state.gateway.subscribe();
-    let fresh = match state.gateway.join(user.id, &user.username).await {
-        Ok(fresh) => fresh,
-        Err(error) => {
-            tracing::warn!(%error, "presence join failed");
-            return;
-        }
-    };
+    let socket = Uuid::now_v7();
+    if let Err(error) = state.gateway.renew(user.id, socket, &user.username).await {
+        tracing::warn!(%error, "presence join failed");
+        return;
+    }
     let _guard = OfflineOnDrop {
         hub: state.gateway.clone(),
         user_id: user.id,
+        socket,
     };
-    if fresh {
-        state
-            .gateway
-            .publish(Dispatch::PresenceUpdate(Presence {
-                user_id: user.id,
-                username: user.username.clone(),
-                status: PresenceStatus::Online,
-            }))
-            .await;
-    }
+    let renewal = Duration::from_secs(15);
+    let mut renew = tokio::time::interval_at(tokio::time::Instant::now() + renewal, renewal);
+    renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let presences = state.gateway.online().await.unwrap_or_else(|error| {
         tracing::warn!(%error, "presence list failed");
@@ -104,6 +97,23 @@ pub async fn run(socket: WebSocket, state: AppState) {
                 tracing::debug!(user_id = %user.id, "websocket idle timeout");
                 break;
             }
+            _ = renew.tick() => {
+                if let Err(error) = state.gateway.renew(user.id, socket, &user.username).await {
+                    tracing::warn!(%error, "presence renewal failed");
+                }
+            }
+            changed = status.changed() => {
+                if changed.is_err() { break; }
+                if !*status.borrow_and_update() { continue; }
+                // Pub/Sub cannot replay missed frames. Re-register this socket
+                // in case Redis lost its data, then refresh the client snapshot.
+                if state.gateway.renew(user.id, socket, &user.username).await.is_err() {
+                    break;
+                }
+                let Ok(presences) = state.gateway.online().await else { break };
+                let snapshot = json!({"op":"resync","presences":presences});
+                if !send_json(&mut sink, &snapshot).await { break; }
+            }
             event = call.next_event() => {
                 if !send_json(&mut sink, &event).await {
                     break;
@@ -120,7 +130,7 @@ pub async fn run(socket: WebSocket, state: AppState) {
             event = events.recv() => {
                 match event {
                     Ok(event) => {
-                        if !deliver(&mut sink, &user, &channels, event).await {
+                        if !deliver(&mut sink, &state, &user, &channels, event).await {
                             break;
                         }
                     }
@@ -282,24 +292,42 @@ where
     }
 }
 
-async fn deliver<S>(sink: &mut S, user: &User, channels: &HashSet<Uuid>, event: Dispatch) -> bool
+async fn deliver<S>(
+    sink: &mut S,
+    state: &AppState,
+    user: &User,
+    channels: &HashSet<Uuid>,
+    event: Dispatch,
+) -> bool
 where
     S: Sink<Message, Error = axum::Error> + Unpin,
 {
-    let mine = match &event {
+    // Права могли измениться на другом экземпляре после подписки.
+    let channel_id = match &event {
         Dispatch::MessageCreate(message) | Dispatch::MessageUpdate(message) => {
-            channels.contains(&message.channel_id)
+            Some(message.channel_id)
         }
-        Dispatch::MessageDelete { channel_id, .. } => channels.contains(channel_id),
-        Dispatch::Typing(typing) => {
-            typing.user_id != user.id && channels.contains(&typing.channel_id)
+        Dispatch::MessageDelete { channel_id, .. } => Some(*channel_id),
+        Dispatch::Typing(typing) if typing.user_id != user.id => Some(typing.channel_id),
+        Dispatch::PresenceUpdate(presence) if presence.user_id != user.id => None,
+        Dispatch::DirectOpen(opened) if opened.users.iter().any(|person| person.id == user.id) => {
+            None
         }
-        Dispatch::PresenceUpdate(presence) => presence.user_id != user.id,
-        Dispatch::DirectOpen(opened) => opened.users.iter().any(|person| person.id == user.id),
-        Dispatch::AvatarUpdate(_) => true,
+        Dispatch::AvatarUpdate(_) => None,
+        _ => return true,
     };
-    if !mine {
-        return true;
+    if let Some(id) = channel_id {
+        if !channels.contains(&id) {
+            return true;
+        }
+        match can_receive(&state.db, user.id, id).await {
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(error) => {
+                tracing::warn!(%error, "websocket access check failed");
+                return false;
+            }
+        }
     }
     let mut value = serde_json::to_value(&event).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
@@ -344,9 +372,12 @@ where
     let Ok(text) = serde_json::to_string(value) else {
         return false;
     };
-    sink.send(Message::Text(Utf8Bytes::from(text)))
-        .await
-        .is_ok()
+    // A stalled writer must not hold the presence lease and SFU peer forever.
+    let write = sink.send(Message::Text(Utf8Bytes::from(text)));
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), write).await,
+        Ok(Ok(()))
+    )
 }
 
 struct SocketCount;
@@ -365,6 +396,7 @@ impl Drop for SocketCount {
 }
 
 struct OfflineOnDrop {
+    socket: Uuid,
     hub: Hub,
     user_id: Uuid,
 }
@@ -373,18 +405,10 @@ impl Drop for OfflineOnDrop {
     fn drop(&mut self) {
         let hub = self.hub.clone();
         let user_id = self.user_id;
+        let socket = self.socket;
         tokio::spawn(async move {
-            match hub.leave(user_id).await {
-                Ok(Some(username)) => {
-                    hub.publish(Dispatch::PresenceUpdate(Presence {
-                        user_id,
-                        username,
-                        status: PresenceStatus::Offline,
-                    }))
-                    .await;
-                }
-                Ok(None) => {}
-                Err(error) => tracing::warn!(%error, "presence leave failed"),
+            if let Err(error) = hub.leave(user_id, socket).await {
+                tracing::warn!(%error, "presence leave failed");
             }
         });
     }

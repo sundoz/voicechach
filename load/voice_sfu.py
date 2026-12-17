@@ -15,7 +15,7 @@ from aiortc import (
 )
 from websockets.asyncio.client import connect
 
-from voice_api import post, register
+from voice_api import post, register, request
 
 
 class Tone(AudioStreamTrack):
@@ -112,9 +112,9 @@ async def main(transport):
         post("/guilds/join", token, invite_code=guild["invite_code"])
     channel = post(f"/guilds/{guild['id']}/channels", a, name="call", kind="voice")["id"]
     async with AsyncExitStack() as stack:
-        first, ws, call = await join(stack, a, channel, transport, True)
-        second, _, _ = await join(stack, b, channel, transport, True)
-        receiver, observer, observer_id = await join(stack, c, channel, transport)
+        first, ws, call = await join(stack, c, channel, transport, True)
+        second, speaker, speaker_id = await join(stack, b, channel, transport, True)
+        receiver, observer, observer_id = await join(stack, a, channel, transport)
         await asyncio.gather(hear(second, 1), hear(receiver, 1), hear(receiver, 2))
         print("SFU: two sources received on separate tracks")
         active = await roster(observer, observer_id, 3, 2)
@@ -126,6 +126,20 @@ async def main(transport):
         remaining = await roster(observer, observer_id, 2, 1)
         assert active[0]["user_id"] not in {m["user_id"] for m in remaining}
         print(f"Roster, speech, silence, leave and heartbeat passed ({transport or 'direct'})")
+
+        # The remaining sender keeps transmitting. Only the owner keeps access.
+        roles = f"/guilds/{guild['id']}/roles"
+        everyone = next(r for r in request("GET", roles, a) if r["name"] == "@everyone")
+        request("PATCH", f"{roles}/{everyone['id']}", a, permissions=1)  # VIEW_CHANNEL
+        alone = await roster(observer, observer_id, 1, 0)
+        assert alone[0]["user_id"] == active[2]["user_id"]
+        async with asyncio.timeout(5):
+            while True:
+                event = json.loads(await speaker.recv())
+                if event["op"] == "voice_ended":
+                    assert event["id"] == speaker_id
+                    break
+        print("Revocation removed the active sender from the SFU")
 
 
 if __name__ == "__main__":

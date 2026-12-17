@@ -58,7 +58,14 @@ export function ChatScreen({
   const [peerName, setPeerName] = useState("");
   const [channelName, setChannelName] = useState("");
   const [channelKind, setChannelKind] = useState("text");
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = channelId ? drafts[channelId] ?? "" : "";
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyRequest = useRef<{
+    channel: string;
+    changes: Map<string, ChatMessage | null>;
+    created: Set<string>;
+  } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [socket, setSocket] = useState<"connecting" | "live" | "offline">("connecting");
@@ -123,29 +130,63 @@ export function ChatScreen({
     });
   }
 
-  async function showChannel(id: string, kind: string, still: () => boolean): Promise<void> {
-    if (!canTalk(kind)) {
-      if (!still()) return;
-      setChannelId(id);
-      setEditingId(null);
-      setMessages([]);
-      setNextBefore(null);
-      return;
+  // Events may arrive between the server snapshot and the HTTP response.
+  function recordChange(channel: string, id: string, message: ChatMessage | null, created = false): void {
+    const request = historyRequest.current;
+    if (request?.channel !== channel) return;
+    if (created) {
+      request.created.add(id);
+      if (request.changes.has(id)) return;
     }
-    const page = await listMessages(id);
+    request.changes.set(id, message);
+  }
+
+  async function refreshHistory(id: string, markRead: boolean): Promise<void> {
+    const request = {
+      channel: id,
+      changes: new Map<string, ChatMessage | null>(),
+      created: new Set<string>(),
+    };
+    historyRequest.current = request;
+    try {
+      const page = await listMessages(id);
+      if (historyRequest.current !== request) return;
+      const rows = new Map(page.messages.slice().reverse().map((item) => [item.id, item]));
+      for (const [key, value] of request.changes) {
+        if (!value) rows.delete(key);
+        else if (rows.has(key) || request.created.has(key)) rows.set(key, value);
+      }
+      const next = Array.from(rows.values(), paintAvatar);
+      scrollMode.current = "bottom";
+      setMessages(next);
+      setNextBefore(page.next_before);
+      const newest = next.at(-1);
+      if (markRead && newest) {
+        await ackRead(id, newest.id);
+        if (historyRequest.current !== request) return;
+        setUnreads((current) => ({ ...current, [id]: 0 }));
+      }
+    } catch (cause) {
+      if (historyRequest.current === request) setError(explain(cause));
+    } finally {
+      if (historyRequest.current === request) {
+        historyRequest.current = null;
+        setLoadingHistory(false);
+      }
+    }
+  }
+
+  async function showChannel(id: string, kind: string, still: () => boolean): Promise<void> {
     if (!still()) return;
+    historyRequest.current = null;
+    setError("");
     setChannelId(id);
     setEditingId(null);
-    setPending([]);
-    scrollMode.current = "bottom";
-    setMessages(page.messages.slice().reverse().map(paintAvatar));
-    setNextBefore(page.next_before);
-    const newest = page.messages[0];
-    if (newest) {
-      await ackRead(id, newest.id);
-      if (!still()) return;
-      setUnreads((current) => ({ ...current, [id]: 0 }));
-    }
+    if (channelRef.current !== id) setPending([]);
+    setMessages([]);
+    setNextBefore(null);
+    setLoadingHistory(canTalk(kind));
+    if (canTalk(kind)) await refreshHistory(id, true);
   }
 
   async function showGuild(id: string, still: () => boolean): Promise<void> {
@@ -162,6 +203,8 @@ export function ChatScreen({
     });
     const next = nextChannels.find((item) => item.kind === "text") ?? nextChannels[0];
     if (!next) {
+      historyRequest.current = null;
+      setLoadingHistory(false);
       setChannelId(null);
       setMessages([]);
       setNextBefore(null);
@@ -218,7 +261,7 @@ export function ChatScreen({
   useEffect(() => {
     const timers = new Set<number>();
     let sawOffline = false;
-    const refreshBadges = (guildIdNow: string | null, keepOpen?: string): void => {
+    const refreshBadges = (guildIdNow: string | null): void => {
       void (async () => {
         const [directs, counts] = await Promise.all([
           listDms(),
@@ -232,7 +275,6 @@ export function ChatScreen({
           if (counts) {
             for (const item of counts) next[item.channel_id] = item.count;
           }
-          if (keepOpen) next[keepOpen] = 0;
           return next;
         });
       })().catch(() => undefined);
@@ -248,17 +290,7 @@ export function ChatScreen({
         const stick = nearBottom(listRef.current);
         const text = channelIdNow !== null && watchedRef.current.has(channelIdNow);
         if (text && channelIdNow && stick) {
-          void listMessages(channelIdNow)
-            .then(async (page) => {
-              if (channelRef.current !== channelIdNow) return;
-              scrollMode.current = "bottom";
-              setMessages(page.messages.slice().reverse().map(paintAvatar));
-              setNextBefore(page.next_before);
-              const newest = page.messages[0];
-              if (newest) await ackRead(channelIdNow, newest.id);
-              refreshBadges(guildIdNow, channelIdNow);
-            })
-            .catch(() => undefined);
+          void refreshHistory(channelIdNow, true).then(() => refreshBadges(guildIdNow));
           return;
         }
         refreshBadges(guildIdNow);
@@ -282,17 +314,24 @@ export function ChatScreen({
         timers.add(timer);
       },
       onMessageCreate: (message) => {
+        recordChange(message.channel_id, message.id, message, true);
         const open = message.channel_id === channelRef.current;
         const stick = open && nearBottom(listRef.current);
         if (message.author_id !== user.id) {
-          if (stick) {
-            void ackRead(message.channel_id, message.id).catch(() => undefined);
-            setUnreads((current) => ({ ...current, [message.channel_id]: 0 }));
-          } else if (open || watchedRef.current.has(message.channel_id)) {
+          if (open || watchedRef.current.has(message.channel_id)) {
             setUnreads((current) => ({
               ...current,
               [message.channel_id]: (current[message.channel_id] ?? 0) + 1,
             }));
+          }
+          if (stick) {
+            void ackRead(message.channel_id, message.id)
+              .then(() => {
+                if (channelRef.current === message.channel_id && messagesRef.current.at(-1)?.id === message.id) {
+                  setUnreads((current) => ({ ...current, [message.channel_id]: 0 }));
+                }
+              })
+              .catch(() => undefined);
           }
         }
         if (!open) return;
@@ -303,6 +342,7 @@ export function ChatScreen({
         );
       },
       onMessageUpdate: (message) => {
+        recordChange(message.channel_id, message.id, message);
         if (message.channel_id !== channelRef.current) return;
         const painted = paintAvatar(message);
         setMessages((current) =>
@@ -310,6 +350,7 @@ export function ChatScreen({
         );
       },
       onMessageDelete: (id, channelId) => {
+        recordChange(channelId, id, null);
         if (channelId !== channelRef.current) return;
         setMessages((current) => current.filter((item) => item.id !== id));
       },
@@ -328,19 +369,13 @@ export function ChatScreen({
       },
       onLagged: (channelId) => {
         refreshBadges(guildRef.current);
-        void listMessages(channelId)
-          .then((page) => {
-            if (channelRef.current !== channelId) return;
-            scrollMode.current = "bottom";
-            setMessages(page.messages.slice().reverse().map(paintAvatar));
-            setNextBefore(page.next_before);
-          })
-          .catch((cause: unknown) => setError(explain(cause)));
+        if (channelRef.current === channelId) void refreshHistory(channelId, false);
       },
     });
     gatewayRef.current = gateway;
     return () => {
       for (const timer of timers) window.clearTimeout(timer);
+      historyRequest.current = null;
       gateway.close();
       gatewayRef.current = null;
     };
@@ -404,6 +439,7 @@ export function ChatScreen({
     await run(async () => {
       const still = claim();
       const opened = await openDm(username);
+      if (!still()) return;
       setPeerName("");
       setDms((current) => [opened, ...current.filter((item) => item.id !== opened.id)]);
       setGuildId(null);
@@ -465,13 +501,16 @@ export function ChatScreen({
         content,
         files.map((file) => file.id),
       );
+      recordChange(target, created.id, created, true);
+      setDrafts((current) =>
+        current[target] === content ? { ...current, [target]: "" } : current,
+      );
       if (!still() || channelRef.current !== target) return;
       scrollMode.current = "bottom";
       const painted = paintAvatar(created);
       setMessages((current) =>
         current.some((item) => item.id === painted.id) ? current : [...current, painted],
       );
-      setDraft("");
       setPending([]);
     });
   }
@@ -483,6 +522,7 @@ export function ChatScreen({
     await run(async () => {
       const still = claim();
       const updated = await editMessage(target, messageId, content);
+      recordChange(target, updated.id, updated);
       if (!still() || channelRef.current !== target) return;
       setMessages((current) =>
         current.map((item) => (item.id === updated.id ? paintAvatar(updated) : item)),
@@ -497,6 +537,7 @@ export function ChatScreen({
     await run(async () => {
       const still = claim();
       await deleteMessage(target, messageId);
+      recordChange(target, messageId, null);
       if (!still() || channelRef.current !== target) return;
       setMessages((current) => current.filter((item) => item.id !== messageId));
     });
@@ -556,6 +597,7 @@ export function ChatScreen({
       const updated = mine
         ? await removeReaction(target, message.id, emoji)
         : await addReaction(target, message.id, emoji);
+      recordChange(target, updated.id, updated);
       if (!still() || channelRef.current !== target) return;
       setMessages((current) =>
         current.map((item) => (item.id === updated.id ? paintAvatar(updated) : item)),
@@ -894,6 +936,8 @@ export function ChatScreen({
             import.meta.env.VITE_VOICE_BACKEND === "str0m" ? (
               <SfuRoom key={channel.id} channelId={channel.id} gateway={gatewayRef} />
             ) : <VoiceRoom key={channel.id} channelId={channel.id} />
+          ) : loadingHistory && messages.length === 0 ? (
+            <p className="hint" role="status">Загружаем сообщения…</p>
           ) : canTalk(channel.kind) && messages.length === 0 ? (
             <p className="hint">В канале пока пусто. Напишите первое сообщение.</p>
           ) : (
@@ -1016,7 +1060,8 @@ export function ChatScreen({
               autoComplete="off"
               value={draft}
               onChange={(event) => {
-                setDraft(event.target.value);
+                const value = event.target.value;
+                setDrafts((current) => ({ ...current, [channel.id]: value }));
                 if (event.target.value.trim()) gatewayRef.current?.typing();
               }}
             />

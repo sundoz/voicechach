@@ -19,6 +19,7 @@ fn turn(urls: &[&str], secret: &str) -> TurnSettings {
 
 fn voice(turn: Option<TurnSettings>, api_secret: &str) -> VoiceSettings {
     VoiceSettings {
+        control_url: None,
         url: "wss://voice.example/livekit".into(),
         api_key: "testkey".into(),
         api_secret: api_secret.to_string(),

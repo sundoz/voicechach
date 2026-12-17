@@ -277,15 +277,21 @@ async fn main() -> Result<()> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let rooms = Rooms::default();
+    let mut peers = tokio::task::JoinSet::new();
     eprintln!("voice ready on {}", path.display());
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             _ = terminate.recv() => break,
+            Some(result) = peers.join_next(), if !peers.is_empty() => {
+                if let Err(error) = result {
+                    eprintln!("voice task failed: {error}");
+                }
+            }
             result = listener.accept() => {
                 let (stream, _) = result?;
                 let rooms = rooms.clone();
-                tokio::spawn(async move {
+                peers.spawn(async move {
                     if peer(stream, rooms, ip).await.is_err() {
                         eprintln!("voice session failed");
                     }
@@ -293,6 +299,8 @@ async fn main() -> Result<()> {
             }
         }
     }
+    drop(listener);
+    peers.shutdown().await;
     std::fs::remove_file(path)?;
     Ok(())
 }

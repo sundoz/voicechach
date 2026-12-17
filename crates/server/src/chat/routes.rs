@@ -411,6 +411,7 @@ async fn create_role(
         (status = 200, description = "Role updated", body = Role),
         (status = 401, description = "Missing or invalid token"),
         (status = 403, description = "Missing MANAGE_ROLES, a bit the actor does not hold, or the role is already stronger"),
+        (status = 503, description = "LiveKit room closure failed, role unchanged"),
         (status = 404, description = "Role not found, or not a member")
     )
 )]
@@ -421,7 +422,15 @@ async fn update_role(
     ValidJson(body): ValidJson<UpdateRole>,
 ) -> AppResult<Json<Role>> {
     Ok(Json(
-        service::update_role(&state.db, user.id, guild_id, role_id, body.permissions).await?,
+        service::update_role(
+            &state.db,
+            state.voice.as_deref(),
+            user.id,
+            guild_id,
+            role_id,
+            body.permissions,
+        )
+        .await?,
     ))
 }
 
@@ -952,7 +961,7 @@ async fn sfu_ice(
         (status = 401, description = "Missing or invalid token"),
         (status = 403, description = "Missing VIEW_CHANNEL"),
         (status = 404, description = "Unknown channel or not a member"),
-        (status = 503, description = "Voice disabled")
+        (status = 503, description = "Voice disabled or LiveKit unavailable")
     )
 )]
 async fn join_voice(
@@ -961,7 +970,7 @@ async fn join_voice(
     Path(channel_id): Path<Uuid>,
 ) -> AppResult<impl axum::response::IntoResponse> {
     use crate::error::AppError;
-    let (channel, access) = service::readable_channel(&state.db, user.id, channel_id).await?;
+    let (channel, _) = service::readable_channel(&state.db, user.id, channel_id).await?;
     if channel.kind != "voice" {
         return Err(AppError::BadRequest("voice channel required".into()));
     }
@@ -972,13 +981,13 @@ async fn join_voice(
     let account = crate::users::repo::find_by_id(&state.db, user.id)
         .await?
         .ok_or(AppError::Unauthorized)?;
+    let (room, can_speak) = service::voice_room(&state.db, voice, user.id, &channel).await?;
     let now = chrono::Utc::now().timestamp();
-    let can_speak = access.allows(super::SEND_MESSAGES);
     let claims = serde_json::json!({
         "iss": voice.api_key, "sub": user.id, "name": account.username,
         "iat": now, "exp": now + 120,
         "video": {
-            "roomJoin": true, "room": channel.id,
+            "roomJoin": true, "room": room,
             "canPublish": can_speak,
             "canPublishSources": if can_speak { vec!["microphone"] } else { vec![] },
             "canSubscribe": true, "canPublishData": false

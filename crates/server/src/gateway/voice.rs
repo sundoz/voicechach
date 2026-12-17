@@ -3,16 +3,68 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::timeout,
+    sync::mpsc,
+    time::{interval, timeout},
 };
 use uuid::Uuid;
 
 use crate::{chat, error::AppError, state::AppState, users::User};
 
 #[derive(Default)]
-pub(super) struct Call(Option<(Uuid, Lines<BufReader<UnixStream>>)>);
+pub(super) struct Call(Option<ActiveCall>);
+
+struct ActiveCall {
+    id: Uuid,
+    events: mpsc::Receiver<Vec<Value>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ActiveCall {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+// The control stream must close on revocation even if WebSocket writes stall.
+async fn monitor(
+    stream: UnixStream,
+    db: sqlx::PgPool,
+    user: Uuid,
+    channel: Uuid,
+    can_speak: bool,
+    events: mpsc::Sender<Vec<Value>>,
+) {
+    let mut lines = BufReader::new(stream).lines();
+    // The first tick rechecks permissions after SDP negotiation.
+    let mut checks = interval(Duration::from_secs(2));
+    checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = checks.tick() => {
+                let check = chat::readable_channel(&db, user, channel);
+                match timeout(Duration::from_secs(1), check).await {
+                    Ok(Ok((room, access))) if room.kind == "voice"
+                        && (!can_speak || access.allows(chat::SEND_MESSAGES)) => {}
+                    Ok(Ok(_)) | Ok(Err(AppError::Forbidden | AppError::NotFound)) => break,
+                    _ => {
+                        tracing::warn!(%channel, "SFU access check failed");
+                        break;
+                    }
+                }
+            }
+            line = lines.next_line() => {
+                let Ok(Some(line)) = line else { break };
+                let Ok(members) = serde_json::from_str(&line) else { break };
+                if events.try_send(members).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
 
 impl Call {
     pub async fn offer(
@@ -75,25 +127,32 @@ impl Call {
         let (stream, answer) = timeout(Duration::from_secs(4), exchange)
             .await
             .map_err(|_| AppError::Unavailable("SFU timeout".into()))??;
-        self.0 = Some((id, BufReader::new(stream).lines()));
-        Ok((answer, access.allows(chat::SEND_MESSAGES)))
+        let can_speak = access.allows(chat::SEND_MESSAGES);
+        let (tx, events) = mpsc::channel(16);
+        let task = tokio::spawn(monitor(
+            stream,
+            state.db.clone(),
+            user.id,
+            channel.id,
+            can_speak,
+            tx,
+        ));
+        self.0 = Some(ActiveCall { id, events, task });
+        Ok((answer, can_speak))
     }
 
     pub fn leave(&mut self, id: Uuid) {
-        if self.0.as_ref().is_some_and(|(active, _)| *active == id) {
+        if self.0.as_ref().is_some_and(|active| active.id == id) {
             self.0 = None;
         }
     }
 
-    // next_line retains partial frames when another select! branch wins.
     pub async fn next_event(&mut self) -> Value {
-        let Some((id, stream)) = &mut self.0 else {
+        let Some(active) = &mut self.0 else {
             return std::future::pending().await;
         };
-        let id = *id;
-        if let Ok(Some(line)) = stream.next_line().await
-            && let Ok(members) = serde_json::from_str::<Vec<Value>>(&line)
-        {
+        let id = active.id;
+        if let Some(members) = active.events.recv().await {
             return json!({"op":"voice_members","id":id,"members":members});
         }
         self.0 = None;

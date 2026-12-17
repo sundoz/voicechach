@@ -260,6 +260,45 @@ async fn events_cross_a_second_instance(pool: PgPool) {
     assert_eq!(created["event"], "MESSAGE_CREATE");
     assert_eq!(created["data"]["content"], "с другого инстанса");
 
+    // После отзыва доступа следующий кадр у Боба должен быть presence,
+    // а не сообщение, опубликованное перед отключением Алисы.
+    let roles = authed(
+        &app_b,
+        "GET",
+        &format!("/guilds/{guild_id}/roles"),
+        None,
+        &alice_token,
+    )
+    .await;
+    let everyone = roles
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "@everyone")
+        .unwrap();
+    let everyone_id = everyone["id"].as_str().unwrap();
+
+    let muted = authed(
+        &app_b,
+        "PATCH",
+        &format!("/guilds/{guild_id}/roles/{everyone_id}"),
+        Some(json!({"permissions": 0})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(muted.status, StatusCode::OK, "{}", muted.body);
+
+    let hidden = authed(
+        &app_b,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(json!({"content": "после отзыва доступа"})),
+        &alice_token,
+    )
+    .await;
+    assert_eq!(hidden.status, StatusCode::CREATED, "{}", hidden.body);
+
     drop(alice_a);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut probe = dial(addr_b).await;
@@ -433,4 +472,115 @@ async fn voice_offer_checks_access_before_contacting_sfu(pool: PgPool) {
         );
     }
     server.abort();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn voice_revocation_closes_the_sfu_lease(pool: PgPool) {
+    use server::chat::VIEW_CHANNEL;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+    };
+    use uuid::Uuid;
+
+    let mut settings = common::test_settings();
+    let path = std::env::temp_dir().join(format!("{}.sock", Uuid::new_v4()));
+    let listener = UnixListener::bind(&path).unwrap();
+    settings.sfu_socket = Some(path.clone());
+    let app = common::app_with(pool, settings).await;
+    let owner = token(&register(&app, "alice").await);
+    let member = token(&register(&app, "bob").await);
+    let guild = authed(
+        &app,
+        "POST",
+        "/guilds",
+        Some(json!({"name":"voice"})),
+        &owner,
+    )
+    .await
+    .body;
+    let guild_id = guild["id"].as_str().unwrap();
+    let joined = authed(
+        &app,
+        "POST",
+        "/guilds/join",
+        Some(json!({"invite_code":guild["invite_code"]})),
+        &member,
+    )
+    .await;
+    assert!(joined.status.is_success());
+    let channel = authed(
+        &app,
+        "POST",
+        &format!("/guilds/{guild_id}/channels"),
+        Some(json!({"kind":"voice","name":"call"})),
+        &owner,
+    )
+    .await
+    .body["id"]
+        .clone();
+    let roles = authed(
+        &app,
+        "GET",
+        &format!("/guilds/{guild_id}/roles"),
+        None,
+        &owner,
+    )
+    .await
+    .body;
+    let everyone = roles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "@everyone")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let role_path = format!("/guilds/{guild_id}/roles/{everyone}");
+    let (addr, server) = spawn(app.clone()).await;
+    let mut ws = dial(addr).await;
+    push(&mut ws, json!({"op":"identify","token":member})).await;
+    assert_eq!(next_frame(&mut ws).await["op"], "ready");
+
+    // First revoke speaking, then let the listener rejoin and revoke viewing.
+    for (speaking, permissions) in [(true, VIEW_CHANNEL), (false, 0)] {
+        let id = Uuid::new_v4();
+        push(
+            &mut ws,
+            json!({"op":"voice_offer","id":id,"channel_id":channel,"sdp":"offer"}),
+        )
+        .await;
+        let (mut control, _) = timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut buf = vec![0; control.read_u32().await.unwrap() as usize];
+        control.read_exact(&mut buf).await.unwrap();
+        let join: Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(join["can_speak"], speaking);
+        control.write_u32(6).await.unwrap();
+        control.write_all(b"answer[]\n").await.unwrap();
+        assert_eq!(next_frame(&mut ws).await["op"], "voice_answer");
+        assert_eq!(next_frame(&mut ws).await["op"], "voice_members");
+        let changed = authed(
+            &app,
+            "PATCH",
+            &role_path,
+            Some(json!({"permissions":permissions})),
+            &owner,
+        )
+        .await;
+        assert_eq!(changed.status, StatusCode::OK);
+        let n = timeout(Duration::from_secs(5), control.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 0, "SFU must see EOF without client cooperation");
+        assert_eq!(
+            next_frame(&mut ws).await,
+            json!({"op":"voice_ended","id":id})
+        );
+    }
+    server.abort();
+    std::fs::remove_file(path).unwrap();
 }

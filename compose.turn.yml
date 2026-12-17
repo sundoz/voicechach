@@ -3,6 +3,7 @@ services:
   livekit:
     command: ["--node-ip", "172.29.84.2", "--udp-port", "7882", "--bind", "0.0.0.0"]
     networks:
+      default: {}
       media:
         ipv4_address: 172.29.84.2
   coturn:
