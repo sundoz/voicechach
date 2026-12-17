@@ -194,12 +194,13 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     checkSession(expected);
     response = await raw(path, options, accessToken);
   }
-  if (response.status === 204) return undefined as T;
+
   if (!response.ok) throw await parseError(response);
-  if (response.headers.get("content-type")?.includes("application/json")) {
-    return (await response.json()) as T;
-  }
-  return undefined as T;
+  const result = response.status !== 204 && response.headers.get("content-type")?.includes("application/json")
+    ? await response.json()
+    : undefined;
+  if (useAuth) checkSession(expected);
+  return result as T;
 }
 
 function keep(result: AuthResponse): User {

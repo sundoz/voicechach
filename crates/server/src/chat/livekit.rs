@@ -2,6 +2,7 @@
 //! and revocation. LiveKit must have room.auto_create disabled.
 use std::time::Duration;
 
+use futures_util::{StreamExt, stream};
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -92,7 +93,8 @@ pub(super) async fn revoke(
             JOIN guilds g ON g.id = mr.guild_id
             WHERE mr.guild_id = $1 AND mr.user_id <> g.owner_id
             GROUP BY mr.user_id
-            HAVING bool_or(mr.role_id = $2) AND (bit_or(r.permissions) & $3) <> $3
+            HAVING bool_or(mr.role_id = $2)
+               AND (bit_or(CASE WHEN mr.role_id = $2 THEN 0 ELSE r.permissions END) & $3) <> $3
         )"#,
     )
     .bind(guild)
@@ -113,19 +115,28 @@ pub(super) async fn revoke(
         return Ok(());
     }
     let voice = voice.ok_or_else(unavailable)?;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        for room in rooms {
-            room_rpc(voice, room, false).await?;
+    // Save the names already retired even when a different RPC fails.
+    // A retry then only contacts rooms that still have a mapping.
+    let count = rooms.len();
+    let mut closed = Vec::with_capacity(count);
+    let mut pending = stream::iter(rooms)
+        .map(|room| async move { room_rpc(voice, room, false).await.map(|_| room) })
+        .buffer_unordered(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Ok(Some(result)) = tokio::time::timeout_at(deadline, pending.next()).await {
+        if let Ok(room) = result {
+            closed.push(room);
         }
-        Ok::<_, AppError>(())
-    })
-    .await
-    .map_err(|_| unavailable())??;
+    }
     sqlx::query(
-        "UPDATE channels SET livekit_room = NULL WHERE guild_id = $1 AND livekit_room IS NOT NULL",
+        "UPDATE channels SET livekit_room = NULL WHERE guild_id = $1 AND livekit_room = ANY($2)",
     )
     .bind(guild)
+    .bind(&closed)
     .execute(db)
     .await?;
+    if closed.len() != count {
+        return Err(unavailable());
+    }
     Ok(())
 }

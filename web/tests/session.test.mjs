@@ -85,3 +85,22 @@ test("rotation in another tab keeps the same session", async (t) => {
   await api.login("alice", "password");
   assert.equal(await api.ensureAccess(true), "renewed");
 });
+
+test("a late successful profile response cannot restore a different login", async (t) => {
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    if (path === "/auth/login") return Response.json(tokens(JSON.parse(options.body).login));
+    if (path === "/auth/refresh") return Response.json(tokens("alice"));
+    assert.equal(path, "/users/@me");
+    started.resolve();
+    return pending.promise;
+  });
+  await api.login("alice", "password");
+  const restoring = api.restore();
+  await started.promise;
+  await api.login("bob", "password");
+  pending.resolve(Response.json({ username: "alice" }));
+  assert.equal(await restoring, null);
+  assert.equal(await api.ensureAccess(), "bob");
+});

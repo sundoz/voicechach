@@ -57,6 +57,7 @@ pub async fn run(socket: WebSocket, state: AppState) {
 
     // Локальная подписка раньше publish: кадр вернётся из Redis и не должен
     // обогнать получателя. Своё «онлайн» это соединение отфильтрует.
+    let mut status = state.gateway.subscription_status();
     let mut events = state.gateway.subscribe();
     let socket = Uuid::now_v7();
     if let Err(error) = state.gateway.renew(user.id, socket, &user.username).await {
@@ -100,6 +101,18 @@ pub async fn run(socket: WebSocket, state: AppState) {
                 if let Err(error) = state.gateway.renew(user.id, socket, &user.username).await {
                     tracing::warn!(%error, "presence renewal failed");
                 }
+            }
+            changed = status.changed() => {
+                if changed.is_err() { break; }
+                if !*status.borrow_and_update() { continue; }
+                // Pub/Sub cannot replay missed frames. Re-register this socket
+                // in case Redis lost its data, then refresh the client snapshot.
+                if state.gateway.renew(user.id, socket, &user.username).await.is_err() {
+                    break;
+                }
+                let Ok(presences) = state.gateway.online().await else { break };
+                let snapshot = json!({"op":"resync","presences":presences});
+                if !send_json(&mut sink, &snapshot).await { break; }
             }
             event = call.next_event() => {
                 if !send_json(&mut sink, &event).await {

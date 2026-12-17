@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::Context;
 use redis::AsyncCommands;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use uuid::Uuid;
 
 use super::{Dispatch, Presence, PresenceStatus};
@@ -89,6 +89,7 @@ static TAKE: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(TAKE_
 
 #[derive(Clone)]
 pub struct Hub {
+    subscribed: watch::Receiver<bool>,
     events: broadcast::Sender<Dispatch>,
     commands: redis::aio::ConnectionManager,
     prefix: String,
@@ -122,10 +123,12 @@ impl Hub {
             .context("redis connection")?;
         let (events, _) = broadcast::channel(CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
+        let (status, subscribed) = watch::channel(false);
         let listener_events = events.clone();
         let channel = format!("{prefix}:events");
+        let probe = commands.clone();
         let handle = tokio::spawn(async move {
-            listen(client, channel, listener_events, ready_tx).await;
+            listen(client, channel, listener_events, ready_tx, status, probe).await;
         });
         let listener = Arc::new(Listener(handle));
         let registry = Registry {
@@ -145,6 +148,7 @@ impl Hub {
         let sweeper = Arc::new(Listener(sweeper));
         match ready_rx.await {
             Ok(Ok(())) => Ok(Self {
+                subscribed,
                 events,
                 commands,
                 prefix: prefix.to_owned(),
@@ -156,6 +160,12 @@ impl Hub {
             Ok(Err(error)) => anyhow::bail!("redis subscribe: {error}"),
             Err(_) => anyhow::bail!("redis listener stopped before subscribe"),
         }
+    }
+
+    pub fn subscription_status(&self) -> watch::Receiver<bool> {
+        let mut status = self.subscribed.clone();
+        status.mark_unchanged();
+        status
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Dispatch> {
@@ -208,6 +218,7 @@ impl Hub {
     }
 
     pub async fn ping(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(*self.subscribed.borrow(), "redis subscription offline");
         let mut conn = self.commands.clone();
         let pong: String = redis::cmd("PING")
             .query_async(&mut conn)
@@ -278,10 +289,12 @@ async fn listen(
     channel: String,
     events: broadcast::Sender<Dispatch>,
     ready: oneshot::Sender<Result<(), redis::RedisError>>,
+    status: watch::Sender<bool>,
+    mut probe: redis::aio::ConnectionManager,
 ) {
     let mut ready = Some(ready);
     loop {
-        match subscribe_once(&client, &channel, &events, &mut ready).await {
+        match subscribe_once(&client, &channel, &events, &mut ready, &status, &mut probe).await {
             Ok(()) => tracing::warn!(channel, "redis subscription ended"),
             Err(error) => {
                 if let Some(tx) = ready.take() {
@@ -291,6 +304,7 @@ async fn listen(
                 tracing::warn!(%error, channel, "redis subscription failed");
             }
         }
+        status.send_replace(false);
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
@@ -300,9 +314,15 @@ async fn subscribe_once(
     channel: &str,
     events: &broadcast::Sender<Dispatch>,
     ready: &mut Option<oneshot::Sender<Result<(), redis::RedisError>>>,
+    status: &watch::Sender<bool>,
+    probe: &mut redis::aio::ConnectionManager,
 ) -> redis::RedisResult<()> {
     let mut pubsub = client.get_async_pubsub().await?;
     pubsub.subscribe(channel).await?;
+    // Pub/Sub and commands reconnect independently. The first command on a
+    // stale connection may fail and trigger ConnectionManager recovery.
+    let _: String = redis::cmd("PING").query_async(probe).await?;
+    status.send_replace(true);
     if let Some(tx) = ready.take() {
         let _ = tx.send(Ok(()));
     }

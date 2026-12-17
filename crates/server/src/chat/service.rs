@@ -180,13 +180,21 @@ pub async fn update_role(
     if role_is_stronger(&access, role.permissions) {
         return Err(AppError::Forbidden);
     }
+    let removed = role.permissions & !permissions & (VIEW_CHANNEL | SEND_MESSAGES);
+    if removed != 0 {
+        match super::livekit::revoke(&mut tx, voice, guild_id, role_id, removed).await {
+            Err(err @ AppError::Unavailable(_)) => {
+                // Only room cleanup can have changed. Never commit a role
+                // downgrade until every affected room has been retired.
+                tx.commit().await?;
+                return Err(err);
+            }
+            result => result?,
+        }
+    }
     let updated = repo::update_role_permissions(&mut *tx, guild_id, role_id, permissions)
         .await?
         .ok_or(AppError::NotFound)?;
-    let removed = role.permissions & !permissions & (VIEW_CHANNEL | SEND_MESSAGES);
-    if removed != 0 {
-        super::livekit::revoke(&mut tx, voice, guild_id, role_id, removed).await?;
-    }
     tx.commit().await?;
     Ok(updated)
 }

@@ -14,11 +14,14 @@ async def main():
     root = f"/guilds/{guild['id']}"
     channel = post(f"{root}/channels", owner, name="call", kind="voice")
     endpoint = f"/channels/{channel['id']}/voice"
+    other = post(f"{root}/channels", owner, name="other", kind="voice")
+    second_endpoint = f"/channels/{other['id']}/voice"
     roles = request("GET", f"{root}/roles", owner)
     everyone = next(r for r in roles if r["name"] == "@everyone")
     role = f"{root}/roles/{everyone['id']}"
     for permissions in (1, 0):  # listen only, then no access
         ticket = post(endpoint, member)
+        other_ticket = post(second_endpoint, member)
         assert ticket["can_speak"] == bool(permissions)
         peer = rtc.Room()
         ended = asyncio.Event()
@@ -31,18 +34,21 @@ async def main():
             await peer.disconnect()
 
         fresh = post(endpoint, owner)
-        current, stale = rtc.Room(), rtc.Room()
+        current = rtc.Room()
         await current.connect(fresh["url"], fresh["token"])
         try:
-            try:
-                await stale.connect(ticket["url"], ticket["token"])
-            except rtc.ConnectError as error:
-                assert "404" in str(error), error
-                assert current.isconnected()
-            else:
-                raise AssertionError("LiveKit accepted a revoked ticket")
+            for old in (ticket, other_ticket):
+                stale = rtc.Room()
+                try:
+                    await stale.connect(old["url"], old["token"])
+                except rtc.ConnectError as error:
+                    assert "404" in str(error), error
+                    assert current.isconnected()
+                else:
+                    raise AssertionError("LiveKit accepted a revoked ticket")
+                finally:
+                    await stale.disconnect()
         finally:
-            await stale.disconnect()
             await current.disconnect()
     try:
         post(endpoint, member)
@@ -50,7 +56,7 @@ async def main():
         assert error.code == 403
     else:
         raise AssertionError("API issued a ticket after VIEW_CHANNEL revocation")
-    print("LiveKit disconnected both calls and rejected both stale tickets")
+    print("LiveKit disconnected both calls and rejected all stale tickets")
 
 
 if __name__ == "__main__":

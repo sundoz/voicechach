@@ -108,6 +108,11 @@ export function connectGateway(handlers: Handlers): Gateway {
         }
         return;
       }
+      if (frame.op === "resync") {
+        handlers.onReady(frame.presences ?? []);
+        if (focus) handlers.onLagged(focus);
+        return;
+      }
       if (frame.op === "ready") {
         ready = true;
         attempt = 0;
